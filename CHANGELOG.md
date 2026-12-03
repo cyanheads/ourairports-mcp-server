@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.2](changelog/0.3.x/0.3.2.md) — 2026-12-03
+
+Search airport names in their original scripts, rank runways by recorded length, and filter airport navaids by radius or read their recorded DME positions.
+
 ## [0.3.1](changelog/0.3.x/0.3.1.md) — 2026-11-25 · 🛡️ Security
 
 Filter airports by scheduled airline service, read the data snapshot date as dataAsOf on every result, and fix closed-airport selection, name ranking, and one-word city queries.
