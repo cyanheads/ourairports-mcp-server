@@ -13,7 +13,10 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
-import { COUNTRY_CODE_PATTERN, REGION_CODE_PATTERN } from '@/services/airport-data/facet-codes.js';
+import {
+  COUNTRY_INPUT_PATTERN,
+  REGION_INPUT_PATTERN,
+} from '@/services/airport-data/facet-codes.js';
 import type {
   Airport,
   CodeResolution,
@@ -30,7 +33,7 @@ export const CountryCodeSchema = z
     z
       .string()
       .trim()
-      .regex(COUNTRY_CODE_PATTERN, 'Expected country format: two letters (e.g. US).')
+      .regex(COUNTRY_INPUT_PATTERN, 'Expected country format: two letters (e.g. US).')
       .describe('Two-letter country code.'),
   ])
   .optional()
@@ -46,7 +49,7 @@ export const RegionCodeSchema = z
       .string()
       .trim()
       .regex(
-        REGION_CODE_PATTERN,
+        REGION_INPUT_PATTERN,
         'Expected region format: two letters followed by one or two hyphen-separated segments of 1–3 letters/digits (e.g. US-WA, KS-U-A).',
       )
       .describe('Region code with one or two segments.'),
@@ -219,6 +222,22 @@ export const NavaidSchema = z
       .describe(
         'Paired VHF frequency of the DME or TACAN component in kHz (divide by 1000 for MHz), on every type that has one — including NDB-DME, where it differs from frequencyKhz. Null when the navaid has no DME component recorded.',
       ),
+    dmeLatitudeDeg: z
+      .number()
+      .nullable()
+      .describe('Recorded DME transmitter latitude in decimal degrees (WGS84), or null if absent.'),
+    dmeLongitudeDeg: z
+      .number()
+      .nullable()
+      .describe(
+        'Recorded DME transmitter longitude in decimal degrees (WGS84), or null if absent.',
+      ),
+    dmeElevationFt: z
+      .number()
+      .nullable()
+      .describe(
+        'Recorded DME transmitter elevation above mean sea level in feet, or null if absent.',
+      ),
     usageType: z
       .string()
       .nullable()
@@ -360,6 +379,9 @@ export function toNavaid(n: Navaid): z.infer<typeof NavaidSchema> {
     isoCountry: n.isoCountry ?? null,
     dmeChannel: n.dmeChannel ?? null,
     dmeFrequencyKhz: n.dmeFrequencyKhz ?? null,
+    dmeLatitudeDeg: n.dmeLatitudeDeg ?? null,
+    dmeLongitudeDeg: n.dmeLongitudeDeg ?? null,
+    dmeElevationFt: n.dmeElevationFt ?? null,
     usageType: n.usageType ?? null,
     power: n.power ?? null,
     magneticVariationDeg: n.magneticVariationDeg ?? null,

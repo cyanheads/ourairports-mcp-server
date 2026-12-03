@@ -4,7 +4,7 @@ description: Use the ourairports_* tools to resolve ambiguous airport and navaid
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Identifiers
@@ -23,5 +23,5 @@ metadata:
 ## Workflows
 
 - **Airport by name or code.** Use `ourairports_get_airport` when you have an explicit code. For a name or municipality, use `ourairports_search_airports`, select the intended airport, then fetch details by its `ident`. When searching by code to compare candidates, inspect their returned code fields because text matches can also appear. If search reports no searchable terms for punctuation or stopwords, supply meaningful text or omit the query to browse by facets.
-- **Navaid by ident or airport.** Use exact ident mode in `ourairports_find_navaids` for a navaid code. Compare type, country, and coordinates before selecting among holders. For aids serving an airport, use airport mode with the resolved airport's `ident`; its distance and bearing run from the airport reference point, and a navaid far from the field can be a mis-recorded association. Use coordinate mode to look for nearby aids regardless of their airport association.
-- **Runway inventory.** Resolve any geographic facets, then page through `ourairports_search_runways`. Count distinct `airport.ident` values for an airport total because each result is a runway. In a radius search, interpret distance as distance to the airport reference coordinates.
+- **Navaid by ident or airport.** Use exact ident mode in `ourairports_find_navaids` for a navaid code. Compare type, country, and coordinates before selecting among holders. For aids serving an airport, use airport mode with the resolved airport's `ident`; its distance and bearing run from the airport reference point, and a navaid far from the field can be a mis-recorded association. Add a radius in airport mode to find only associated aids within that distance. Use coordinate mode for nearby aids regardless of association. If locating a separate DME transmitter, read the DME coordinates and elevation independently. For an associated DME, a missing component uses the corresponding main-site value under the OurAirports convention.
+- **Runway inventory.** Resolve geographic facets, then page through `ourairports_search_runways`. To find the longest recorded runway in the filtered area, use `sort: "length_desc"` with `limit: 1`. Count distinct `airport.ident` values for an airport total because each result is a runway. In a radius search, interpret distance as distance to the airport reference coordinates.

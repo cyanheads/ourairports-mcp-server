@@ -37,7 +37,7 @@ const orList = new Intl.ListFormat('en', { type: 'disjunction' });
 export const searchRunwaysTool = tool('ourairports_search_runways', {
   title: 'Search Runways',
   description:
-    'Search the bundled OurAirports corpus by airport and runway attributes. Returns one row per matching runway, paired with its airport. Supply latitude and longitude together to filter by radius and rank by distance to each parent airport. Surface matches any supplied fragment as a case-insensitive substring of the recorded surface. Lengths describe the full runway surface, including displaced thresholds and overruns. Minimum length and width filters exclude runways missing the corresponding measurement. Closed airports and runways are excluded unless their respective flags are set; type closed selects runways at closed airports without the airport flag. Use nextOffset to continue the same query and ourairports_list_countries to find valid country and region codes. OurAirports is community-edited. Consult official sources for flight operations.',
+    'Search the bundled OurAirports corpus by airport and runway attributes. Returns one row per matching runway, paired with its airport. Supply latitude and longitude together to filter by radius and rank by distance to each parent airport. Use sort length_desc for the longest qualifying runways first, with unknown lengths last. Surface matches any supplied fragment as a case-insensitive substring of the recorded surface. Lengths describe the full runway surface, including displaced thresholds and overruns. Minimum length and width filters exclude runways missing the corresponding measurement. Closed airports and runways are excluded unless their respective flags are set; type closed selects runways at closed airports without the airport flag. Use nextOffset to continue the same query and ourairports_list_countries to find valid country and region codes. OurAirports is community-edited. Consult official sources for flight operations.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   errors: [
@@ -136,6 +136,12 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
       .boolean()
       .default(false)
       .describe('Include runways flagged closed. Off by default.'),
+    sort: z
+      .literal('length_desc')
+      .optional()
+      .describe(
+        'Order by recorded full-surface length descending. Ties retain the default order: nearest airport first with coordinates, dataset order otherwise. Unknown lengths come last.',
+      ),
     limit: runwayPageLimit.schema,
     offset: z
       .number()
@@ -233,6 +239,7 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
       includeClosedAirports: input.include_closed_airports,
       includeClosedRunways: input.include_closed_runways,
       ...(spatial && { spatial }),
+      ...(input.sort && { sort: input.sort }),
       limit,
       offset,
     });

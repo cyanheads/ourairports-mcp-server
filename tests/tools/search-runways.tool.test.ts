@@ -27,6 +27,74 @@ const { searchRunwaysTool } = await import('@/mcp-server/tools/definitions/searc
 const createMockContext = () => createBaseContext({ errors: searchRunwaysTool.errors });
 
 describe('searchRunwaysTool', () => {
+  it('orders the full filtered set by length before paging, including missing lengths', async () => {
+    const query = { sort: 'length_desc' } as const;
+    const first = await runToolContract(searchRunwaysTool, { ...query, limit: 2 });
+    expect(first.structuredContent).toMatchObject({
+      totalCount: 9,
+      nextOffset: 2,
+      runways: [{ runway: { id: 271000 } }, { runway: { id: 245678 } }],
+    });
+    expect(JSON.stringify(first.content)).toMatch(/14534 ft[\s\S]*14511 ft/);
+    const second = await runToolContract(searchRunwaysTool, { ...query, offset: 2, limit: 2 });
+    expect(second.structuredContent).toMatchObject({
+      totalCount: 9,
+      nextOffset: 4,
+      runways: [{ runway: { id: 244323 } }, { runway: { id: 700100 } }],
+    });
+    const last = await runToolContract(searchRunwaysTool, { ...query, offset: 8 });
+    expect(last.structuredContent).toMatchObject({
+      totalCount: 9,
+      runways: [{ runway: { id: 245682, lengthFt: null } }],
+    });
+    const past = await runToolContract(searchRunwaysTool, { ...query, offset: 9 });
+    expect(past.structuredContent).toMatchObject({ totalCount: 9, runways: [] });
+    const empty = await runToolContract(searchRunwaysTool, { ...query, country: 'PN' });
+    expect(empty.structuredContent).toMatchObject({ totalCount: 0, runways: [] });
+    expect(searchRunwaysTool.input.safeParse({ sort: 'length_asc' }).success).toBe(false);
+  });
+
+  it('ranks by length inside the radius while keeping parent-airport geometry', async () => {
+    const result = await runToolContract(searchRunwaysTool, {
+      latitude: 47.53,
+      longitude: -122.3,
+      radius_km: 20,
+      sort: 'length_desc',
+      limit: 2,
+    });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 4,
+      runways: [
+        {
+          airport: { ident: 'KSEA' },
+          runway: { lengthFt: 11901 },
+          distanceKm: expect.any(Number),
+          bearingDeg: expect.any(Number),
+        },
+        {
+          airport: { ident: 'KBFI' },
+          runway: { lengthFt: 10007 },
+          distanceKm: expect.any(Number),
+          bearingDeg: expect.any(Number),
+        },
+      ],
+    });
+    expect(JSON.stringify(result.content)).toMatch(/11901 ft[\s\S]*10007 ft/);
+  });
+
+  it('pages unsorted Washington runways in traversal order', async () => {
+    const result = await runToolContract(searchRunwaysTool, {
+      region: 'US-WA',
+      offset: 1,
+      limit: 2,
+    });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 4,
+      nextOffset: 3,
+      runways: [{ runway: { id: 244324 } }, { runway: { id: 700100 } }],
+    });
+  });
+
   it('filters by country facet', async () => {
     const ctx = createMockContext();
     const result = await searchRunwaysTool.handler(

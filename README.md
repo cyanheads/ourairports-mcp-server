@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/ourairports-mcp-server/releases/latest/download/ourairports-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=ourairports-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvb3VyYWlycG9ydHMtbWNwLXNlcnZlciJdfQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22ourairports-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fourairports-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/ourairports-mcp-server/releases/latest/download/ourairports-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22ourairports-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fourairports-mcp-server%22%5D%7D)
 
 </div>
 
@@ -40,7 +40,7 @@ Airports, runways, navaids, and radio frequencies worldwide from the public-doma
 | Tool | Description |
 |:---|:---|
 | `ourairports_search_airports` | Search exact airport codes, names, keywords, and facets. Ranked summaries with offset continuation; closed airports excluded by default. |
-| `ourairports_search_runways` | Search runways by surface, dimensions, lighting, and airport facets, optionally nearest-first from a coordinate. One row per matching runway. |
+| `ourairports_search_runways` | Search runways by surface, dimensions, lighting, and airport facets, with optional nearest-first or longest-first ordering. One row per matching runway. |
 | `ourairports_get_airport` | Full record for one airport resolved by any code (IATA/ICAO/GPS/local/ident), with its runways and radio frequencies inline. |
 | `ourairports_find_airports` | Airports within a radius of a coordinate, ranked nearest-first by great-circle distance, with distance and bearing. |
 | `ourairports_find_navaids` | Navigation aids near a coordinate, serving an airport, or sharing an exact navaid ident. |
@@ -66,7 +66,7 @@ Page ceilings are 100 rows for search and 50 for find. Explicit positive integer
 
 ### `ourairports_search_airports` <sub>tool</sub>
 
-- Free-text search over name, municipality, and keywords; tokens are AND-matched (word order and partial words handled)
+- Search recorded names, municipalities, and keywords in their original scripts. Mixed-script queries require every meaningful term. Joined and split apostrophe spellings both work, so `Ohare Chicago` and `O Hare Chicago` find O’Hare.
 - Exact codes match across IATA, ICAO, GPS, local code, and ident; hyphenated codes match whole. A query that is one exact code leads with its holders and the airports whose municipality contains that word as a whole word; airports that only carry it in their name rank after them. Name tokens also accept `intl`, `rgnl`, `muni`, `fld`, `mem`, `ft`, and `mt` alongside their full spellings, and `st`/`saint` and `ste`/`sainte` in both directions; the typed form keeps matching too. Letters such as ł, ø, and ß fold to ASCII, so `lodz` finds Łódź. Stopword-only or punctuation-only queries retain their no-searchable-terms result; use `ourairports_get_airport` for an explicit code
 - Faceted filters: `country` (two letters), `region` (two letters followed by one or two hyphen-separated segments of 1–3 letters/digits), `type`, and `scheduled_service`. Codes are case-insensitive with surrounding whitespace ignored; literal `""` is unset, whitespace-only is invalid. Malformed codes fail argument validation; codes absent from the bundled tables raise `unknown_country` / `unknown_region` with discovery guidance. Valid codes with no matching airports remain empty successes
 - `scheduled_service` keeps airports with (`true`) or without (`false`) scheduled airline service; omit it for both. OurAirports records airline service at the field, not current schedules or routes
@@ -82,8 +82,9 @@ Page ceilings are 100 rows for search and 50 for find. Explicit positive integer
 - Country/region facets follow the same shape, empty-string, normalization, and bundled-membership rules as `ourairports_search_airports`; valid empty selections remain successful
 - `surface` accepts a case-insensitive substring or a nonempty array of substrings matched with OR. Raw values have no controlled vocabulary: `asp` matches ASP, ASPH, and Asphalt; `con` and `pem` cover other recorded surfaces
 - Optional `latitude` + `longitude` ranks qualifying runways by the parent airport's coordinates, with `radius_km` from 1–20,016 (default 100). Both coordinates are required together; a radius alone is invalid
-- Returns one flat `{ airport, runway, distanceKm, bearingDeg }` row per matching runway — an airport with three matching runways contributes three rows. Distance and bearing are `null` without coordinates; rows then retain dataset traversal order
+- Returns one flat `{ airport, runway, distanceKm, bearingDeg }` row per matching runway — an airport with three matching runways contributes three rows. Distance and bearing are `null` without coordinates; the default order is then dataset traversal order
 - `lengthFt` and `min_length_ft` are the full runway surface as OurAirports records it, including displaced thresholds and overruns — not usable takeoff or landing distance; each runway also carries `leDisplacedThresholdFt` / `heDisplacedThresholdFt` (`null` when none is recorded)
+- Pass `sort: "length_desc"` to rank all matching runways by recorded length before paging. Unknown lengths come last. Ties keep the default order, including nearest-airport order for coordinate searches.
 - A runway whose length or width is unknown is excluded when the matching `min_*_ft` filter is set — never assumed to meet a threshold the data can't confirm
 - Closed airports and closed runways are both excluded unless `include_closed_airports` / `include_closed_runways` is set; `type: closed` selects runways at closed airports without the airport flag, while closed runways still need theirs
 - An empty result's notice names the filters set, `surface` included, and suggests only changes that could add rows
@@ -116,10 +117,11 @@ Page ceilings are 100 rows for search and 50 for find. Explicit positive integer
 ### `ourairports_find_navaids` <sub>tool</sub>
 
 - **Coordinate mode:** `latitude` + `longitude` (+ optional `radius_km`, 1–20,016, default 100) ranks navaids nearest-first with distance and bearing
-- **Airport mode:** `airport_code` returns the navaids serving that airport in dataset order, with distance and bearing from the airport reference point
+- **Airport mode:** `airport_code` returns the navaids serving that airport in dataset order, with distance and bearing from the airport reference point. An explicit `radius_km` filters those associations before counting and paging. Omit it for all associations
 - **Ident mode:** `ident` matches an exact navaid code, case-insensitively after trimming, and returns all holders in dataset order, including navaids without an associated airport. `type` can narrow shared idents
 - Exactly one complete mode required — overlapping modes, no mode, or incomplete coordinates raise `mode_conflict`; incomplete-coordinate messages name the missing counterpart
 - `frequencyKhz` is the stored value for every type (a VOR on 114.5 MHz reads 114500); `frequencyMhz` carries the VHF frequency of a VOR or VOR-DME and the paired VHF frequency of a DME, TACAN, or VORTAC, and is `null` for NDB and NDB-DME, which tune in kHz; an upstream `-1` placeholder reads as `null`
+- `dmeLatitudeDeg`, `dmeLongitudeDeg`, and `dmeElevationFt` preserve each recorded DME transmitter component or return `null` when absent. Distances use the main navaid position.
 - Each navaid carries its service-volume metadata as recorded upstream: `usageType` (HI, LO, BOTH, TERMINAL, RNAV), `power`, `magneticVariationDeg` (actual, positive east), `slavedVariationDeg` (the variation built into the radials), and `dmeFrequencyKhz` (the DME's paired VHF frequency) — `null` where the dataset has no value
 - `totalCount` is the match count before paging in every mode. Ident-mode results have null distance and bearing; `airportIdent` is populated only in airport mode
 - Airport mode distinguishes "airport not found" (`unknown_code` error) from "airport found but has no associated navaids" (empty list with a note)
@@ -150,10 +152,10 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 OurAirports-specific:
 
-- Bundled, public-domain dataset baked into the package and Docker image — zero runtime API, no key, no rate limit, no upstream outage
+- Bundled public-domain dataset in the package and Docker image. Airport lookups run offline without an API key or rate limit.
 - In-memory indices built once at startup: id maps, a priority-ordered unified code index, airport-ref joins for runways and frequencies, navaid indices for associated airports and exact idents, a flat `Float64Array` of coordinates, country/region maps, and a tokenized text-search index
 - Brute-force haversine nearest-neighbour over the coordinate array — a few milliseconds across 85k airports, no spatial-index dependency
-- CSVs parsed by header name, not column position, so an upstream column reorder can't silently misalign fields
+- CSV columns are read by name. Startup reports the filename and missing structural columns if a custom data drop lacks the headers needed to build its indices. A header-only file represents an empty table.
 - Ranked queries retain at most `offset + limit` candidates; unranked queries skip to the requested window. Both count every match
 
 Agent-friendly output:
@@ -208,8 +210,15 @@ The package and Docker image include the dataset. For Docker or a source build, 
 | `LOGS_DIR` | Directory for log files (Node.js only). Relative paths resolve from the server's package directory. | `<server-package>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend (unused on the data path — the index is in-memory). | `in-memory` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry instrumentation](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | Set to `true` to opt in to daily usage reports. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the full list of optional overrides.
+
+### Usage reports
+
+Usage reports are **off by default**. Set `MCP_USAGE_REPORTING=true` to opt in. Any `DO_NOT_TRACK` value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When enabled, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown. The report contains tool-call counts, failure types, latency, server and runtime versions, OS, and CPU architecture. It identifies the install by a keyed hash of a random ID. Reports never include argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to send reports to your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

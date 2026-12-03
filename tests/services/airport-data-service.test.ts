@@ -14,7 +14,11 @@ import { AirportDataService } from '@/services/airport-data/airport-data-service
 import { forEachRow } from '@/services/airport-data/csv.js';
 import { haversineKm, MAX_RADIUS_KM, nearest } from '@/services/airport-data/geo.js';
 import type { AirportFacets } from '@/services/airport-data/types.js';
-import { FIXTURE_DATA_DIR, loadFixtureService } from '../fixtures/load.js';
+import {
+  FIXTURE_DATA_DIR,
+  loadExtendedAirportFixture,
+  loadFixtureService,
+} from '../fixtures/load.js';
 
 let svc: AirportDataService;
 
@@ -29,15 +33,13 @@ beforeAll(async () => {
  */
 function withExtraAirports(rows: string[]) {
   let extended: AirportDataService;
-  let dir: string;
+  let cleanup: (() => Promise<void>) | undefined;
   beforeAll(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'ourairports-extra-airports-'));
-    await cp(FIXTURE_DATA_DIR, dir, { recursive: true });
-    await appendFile(join(dir, 'airports.csv'), rows.map((row) => `${row}\n`).join(''));
-    extended = new AirportDataService(dir);
-    await extended.load();
+    const fixture = await loadExtendedAirportFixture(rows);
+    extended = fixture.service;
+    cleanup = fixture.cleanup;
   });
-  afterAll(() => rm(dir, { recursive: true, force: true }));
+  afterAll(() => cleanup?.());
 
   const search = (query: string) => extended.search({ query, includeClosed: false, limit: 20 });
   return { search, idents: (query: string) => search(query).airports.map((a) => a.ident) };
@@ -813,5 +815,71 @@ describe('country/region enrichment', () => {
     expect(svc.country('US')?.name).toBe('United States');
     expect(svc.region('US-WA')?.name).toBe('Washington');
     expect(svc.country('XX')).toBeUndefined();
+  });
+});
+
+describe('native-script text search (#40)', () => {
+  const extra = withExtraAirports([
+    '990201,CN-0506,small_airport,金鸭子国际机场,33.7,113.3,300,AS,CN,CN-HA,Pingdingshan,no,,,,,,,平顶山',
+    '990202,CN-0097,medium_airport,Luyang Air Base,33.6,113.2,300,AS,CN,CN-HA,Xuchang (Pingdingshan),no,,,,,,',
+    '990203,RU-0927,small_airport,Laryak,61.1,80.1,100,EU,RU,RU-KHM,Ларьяк,no,,,,,,',
+    '990204,VOGO,medium_airport,Goa Dabolim International Airport,15.4,73.8,100,AS,IN,IN-GA,Vasco da Gama,yes,,,,,,,दाबोळी विमानतळ',
+    '990205,JP-0205,small_airport,ガトウ ١٢,35,135,100,AS,JP,JP-26,,no,,,,,,',
+  ]);
+
+  it.each([
+    ['金鸭子国际机场', ['CN-0506']],
+    ['金鸭子', ['CN-0506']],
+    ['平顶山', ['CN-0506']],
+    ['Pingdingshan 金鸭子国际机场', ['CN-0506']],
+    ['CN-0506 金鸭子国际机场', ['CN-0506']],
+    ['CN-0506 不存在于此机场', []],
+    ['ЛАРЬЯК', ['RU-0927']],
+    ['दाबोळी विमानतळ', ['VOGO']],
+    ['दबळ वमनतळ', []],
+    ['カ\u3099トウ ١٢', ['JP-0205']],
+    ['カトウ', []],
+    ['١٢', ['JP-0205']],
+  ])('matches native text in %j', (query, expected) => {
+    expect(extra.idents(query)).toEqual(expected);
+  });
+
+  it('discards an unattached mark but recognizes a meaningfully unmatched term', () => {
+    expect(extra.search('\u3099').noSearchableTerms).toBe(true);
+    expect(extra.search('不存在于此机场').noSearchableTerms).toBeUndefined();
+  });
+});
+
+describe('apostrophe search (#46)', () => {
+  const extra = withExtraAirports([
+    "990206,AP-GROUP,small_airport,Zuni O'Hare d’Alene Field,35,135,100,AS,JP,JP-26,,no,,,,,,",
+    '990207,AP-JOINED,small_airport,Abe Ohare dalene Field,35,135,100,AS,JP,JP-26,,no,,,,,,',
+    '990208,AP-PARTIAL,small_airport,Ah O d’Alene Field,35,135,100,AS,JP,JP-26,,no,,,,,,',
+    '990209,AP-KEYWORD,small_airport,Aac Airstrip,35,135,100,AS,JP,JP-26,,no,,,,,,,o hare d alene',
+    "990210,LIDI,heliport,Cortina d'Ampezzo Sant'Anna Heliport,35,135,100,EU,IT,IT-34,Fiames,no,,,,,,",
+    '990211,AP-PREFIX,small_airport,Aaa Airstrip,35,135,100,AS,JP,JP-26,,no,,,,,,,ohare d alene',
+  ]);
+
+  it('characterizes ordered split ranking, partial fragments, and punctuation-only queries', () => {
+    expect(extra.idents('O Hare d Alene')).toEqual(['AP-GROUP', 'AP-KEYWORD']);
+    expect(extra.idents('Cortina d Ampezzo')).toEqual(['LIDI']);
+    expect(extra.search("'’ʼ").noSearchableTerms).toBe(true);
+  });
+
+  it.each([
+    ['Ohare dalene', ['AP-JOINED', 'AP-GROUP']],
+    ["O'Hare-d’Alene", ['AP-JOINED', 'AP-GROUP', 'AP-PREFIX', 'AP-KEYWORD']],
+    ["OʼHare d'Alene", ['AP-JOINED', 'AP-GROUP', 'AP-PREFIX', 'AP-KEYWORD']],
+    ["O'Hare dalene", ['AP-JOINED', 'AP-GROUP']],
+  ])(
+    'matches alternate spellings without letting in a partial fragment for %j',
+    (query, expected) => {
+      expect(extra.idents(query)).toEqual(expected);
+    },
+  );
+
+  it('boosts a final prefix after a joined word but gives an earlier prefix no boost', () => {
+    expect(extra.idents('ohare d alen')).toEqual(['AP-GROUP', 'AP-PREFIX']);
+    expect(extra.idents('ohar d alene')).toEqual(['AP-PREFIX', 'AP-GROUP']);
   });
 });

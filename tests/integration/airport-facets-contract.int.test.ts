@@ -3,6 +3,7 @@
  * @module tests/integration/airport-facets-contract.int.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
@@ -20,6 +21,42 @@ const { searchAirportsTool } = await import(
 const { searchRunwaysTool } = await import('@/mcp-server/tools/definitions/search-runways.tool.js');
 const { listCountriesTool } = await import('@/mcp-server/tools/definitions/list-countries.tool.js');
 const { findAirportsTool } = await import('@/mcp-server/tools/definitions/find-airports.tool.js');
+
+describe('advertised facet patterns', () => {
+  const shapes = [
+    { field: 'country', valid: [' us ', '\tca\r\n'], invalid: [' ', 'USA', 'U S'] },
+    {
+      field: 'region',
+      valid: [' us-wa ', '\tks-u-a\r\n'],
+      invalid: ['\n', 'WA', 'US_WA', 'US-W-A-X'],
+    },
+  ] as const;
+
+  for (const definition of [searchAirportsTool, searchRunwaysTool, listCountriesTool]) {
+    const { properties } = z.toJSONSchema(definition.input, { io: 'input' });
+    for (const { field, valid, invalid } of definition === listCountriesTool
+      ? shapes.slice(0, 1)
+      : shapes) {
+      it(`${definition.name} advertises the same ${field} spelling it parses`, () => {
+        const property = properties?.[field];
+        if (typeof property !== 'object') throw new Error(`Missing advertised ${field} schema.`);
+        const variants = property.anyOf;
+        const pattern = variants?.find((variant) => typeof variant.pattern === 'string')?.pattern;
+        if (typeof pattern !== 'string') throw new Error(`Missing advertised ${field} pattern.`);
+        const regex = new RegExp(pattern);
+        expect(variants).toContainEqual(expect.objectContaining({ const: '' }));
+        for (const value of valid) {
+          expect(definition.input.safeParse({ [field]: value }).success).toBe(true);
+          expect(regex.test(value)).toBe(true);
+        }
+        for (const value of invalid) {
+          expect(definition.input.safeParse({ [field]: value }).success).toBe(false);
+          expect(regex.test(value)).toBe(false);
+        }
+      });
+    }
+  }
+});
 
 describe('facet validation and scoped discovery', () => {
   for (const definition of [searchAirportsTool, searchRunwaysTool]) {

@@ -3,9 +3,11 @@
  * @module tests/services/bounded-search.test
  */
 
-import { readFile } from 'node:fs/promises';
+import { appendFile, cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { AirportDataService } from '@/services/airport-data/airport-data-service.js';
 import { forEachRow } from '@/services/airport-data/csv.js';
 import { nearest } from '@/services/airport-data/geo.js';
 import type { Airport } from '@/services/airport-data/types.js';
@@ -14,6 +16,40 @@ import { FIXTURE_DATA_DIR, loadFixtureService } from '../fixtures/load.js';
 const svc = await loadFixtureService();
 
 describe('bounded search selection', () => {
+  it('breaks equal runway lengths by the default order before slicing the page', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ourairports-runway-ties-'));
+    try {
+      await cp(FIXTURE_DATA_DIR, dir, { recursive: true });
+      await appendFile(join(dir, 'runways.csv'), '\n990001,800001,KBFI,11901,100,CON,1,0\n');
+      const service = new AirportDataService(dir);
+      await service.load();
+      const filters = {
+        region: 'US-WA',
+        minLengthFt: 11901,
+        includeClosedAirports: false,
+        includeClosedRunways: false,
+        sort: 'length_desc',
+        limit: 1,
+      } as const;
+      const spatial = { latitude: 47.529999, longitude: -122.302002, radiusKm: 20 };
+      for (const [offset, expectedDefault, expectedSpatial] of [
+        [0, 244323, 990001],
+        [1, 990001, 244323],
+      ] as const) {
+        expect(service.searchRunways({ ...filters, offset })).toMatchObject({
+          matches: [{ runway: { id: expectedDefault } }],
+          totalMatched: 2,
+        });
+        expect(service.searchRunways({ ...filters, spatial, offset })).toMatchObject({
+          matches: [{ runway: { id: expectedSpatial } }],
+          totalMatched: 2,
+        });
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the first dataset row for exact-name/score ties straddling the cap', () => {
     for (const query of [undefined, 'tied']) {
       const result = svc.search({

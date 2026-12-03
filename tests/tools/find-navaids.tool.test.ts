@@ -280,6 +280,7 @@ describe('findNavaidsTool content and shared-code disclosure', () => {
         '**Position:** 47.435372, -122.309608 · elevation 425 ft',
         '**Distance:** 1.52 km at 181.7°',
         '**DME channel:** 115X · paired VHF 116800 kHz | **Serves:** KSEA | **Country:** US',
+        '**DME position:** 47.435372, -122.309608 · elevation 425 ft',
       ].join('\n'),
     );
   });
@@ -678,6 +679,9 @@ describe('findNavaidsTool service-volume metadata (#18)', () => {
           isoCountry: null,
           dmeChannel: null,
           dmeFrequencyKhz: null,
+          dmeLatitudeDeg: null,
+          dmeLongitudeDeg: null,
+          dmeElevationFt: null,
           associatedAirport: null,
           usageType: 'T*RM',
           power: '<b>HI',

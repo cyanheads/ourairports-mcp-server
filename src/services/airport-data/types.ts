@@ -109,8 +109,11 @@ export interface Runway {
 export interface Navaid {
   associatedAirport?: string;
   dmeChannel?: string;
+  dmeElevationFt?: number;
   /** Paired VHF frequency of the DME/TACAN component, in kHz, on every type that has one. */
   dmeFrequencyKhz?: number;
+  dmeLatitudeDeg?: number;
+  dmeLongitudeDeg?: number;
   elevationFt?: number;
   frequencyKhz?: number;
   id: number;
@@ -265,6 +268,7 @@ export interface RunwaySearchFilters extends Omit<AirportFacets, 'includeClosed'
   minWidthFt?: number;
   offset?: number;
   region?: string;
+  sort?: 'length_desc';
   spatial?: { latitude: number; longitude: number; radiusKm: number };
   surface?: string | readonly string[];
 }

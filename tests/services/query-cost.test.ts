@@ -7,12 +7,12 @@
  * @module tests/services/query-cost.test
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AirportDataService } from '@/services/airport-data/airport-data-service.js';
-import { loadFixtureService } from '../fixtures/load.js';
+import { FIXTURE_DATA_DIR, loadFixtureService } from '../fixtures/load.js';
 
 describe('airport search query terms', () => {
   let fixture: AirportDataService;
@@ -73,10 +73,12 @@ describe('airport search query cost', () => {
 
   /** A corpus where every airport carries the tokens `alpha` and `field`. */
   function writeCorpus(dir: string): void {
-    const rows = ['"id","ident","type","name","latitude_deg","longitude_deg","municipality"'];
+    const rows = [
+      'id,ident,type,name,latitude_deg,longitude_deg,municipality,iso_country,iso_region',
+    ];
     for (let id = 1; id <= AIRPORT_COUNT; id++) {
       rows.push(
-        `${id},"QC${id}","small_airport","Alpha Field ${id}",${(id % 170) - 85},${(id % 350) - 175},"Alpha"`,
+        `${id},"QC${id}","small_airport","Alpha Field ${id}",${(id % 170) - 85},${(id % 350) - 175},"Alpha",,`,
       );
     }
     writeFileSync(join(dir, 'airports.csv'), `${rows.join('\n')}\n`);
@@ -87,7 +89,8 @@ describe('airport search query cost', () => {
       'navaids.csv',
       'airport-frequencies.csv',
     ]) {
-      writeFileSync(join(dir, file), '');
+      const [header] = readFileSync(join(FIXTURE_DATA_DIR, file), 'utf8').split('\n', 1);
+      writeFileSync(join(dir, file), `${header}\n`);
     }
   }
 

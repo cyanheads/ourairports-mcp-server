@@ -1,6 +1,6 @@
 # ourairports-mcp-server - Directory Structure
 
-Generated on: 2026-11-26 02:52:01
+Generated on: 2026-12-03 11:37:00
 
 ```text
 ourairports-mcp-server/
@@ -126,6 +126,7 @@ ourairports-mcp-server/
 │   └── README.md
 ├── scripts/
 │   ├── build-changelog.ts
+│   ├── build-data-files.ts
 │   ├── build-data.ts
 │   ├── build.ts
 │   ├── check-dependency-specifiers.ts
@@ -168,6 +169,7 @@ ourairports-mcp-server/
 │   ├── services/
 │   │   └── airport-data/
 │   │       ├── airport-data-service.ts
+│   │       ├── airport-search-text.ts
 │   │       ├── csv.ts
 │   │       ├── data-dir.ts
 │   │       ├── facet-codes.ts
@@ -203,6 +205,7 @@ ourairports-mcp-server/
 │   │   ├── airport-data-service.test.ts
 │   │   ├── bounded-search.test.ts
 │   │   ├── build-data.test.ts
+│   │   ├── csv-contract.test.ts
 │   │   ├── data-dir.test.ts
 │   │   ├── facet-codes.test.ts
 │   │   ├── query-cost.test.ts

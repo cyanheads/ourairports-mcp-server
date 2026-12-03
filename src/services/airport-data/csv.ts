@@ -27,19 +27,28 @@ export interface CsvRow {
   get(column: string): string;
 }
 
+/** A named CSV whose structural columns must be present in the header. */
+interface CsvSource {
+  file: string;
+  requiredColumns: readonly string[];
+  text: string;
+}
+
 /**
  * Stream CSV rows to `visit`, keyed by the header row. Consumes the header row
  * (never visited), skips a stray fully-empty trailing line, and reads absent
  * trailing cells as `''` — matching the previous parseRows+parseCsv semantics
  * byte-for-byte (verified against the six bundled CSVs and a battery of quoting
- * / line-ending edge cases).
+ * / line-ending edge cases). A named source checks its required columns before
+ * visiting the first data row, even when the file has no rows.
  *
  * State machine over the full string: a `"` toggles quoted mode where commas and
  * newlines are literal and `""` is a single quote; a top-level comma closes a
  * field; LF, bare CR, or CRLF closes the row; a trailing field/row with no
  * terminator is flushed at end-of-input.
  */
-export function forEachRow(text: string, visit: (row: CsvRow) => void): void {
+export function forEachRow(source: string | CsvSource, visit: (row: CsvRow) => void): void {
+  const text = typeof source === 'string' ? source : source.text;
   const len = text.length;
 
   /** header column name → column index; built from the first row. */
@@ -64,10 +73,19 @@ export function forEachRow(text: string, visit: (row: CsvRow) => void): void {
     field = '';
   };
 
+  const checkHeader = (header?: ReadonlyMap<string, number>): void => {
+    if (typeof source === 'string') return;
+    const missing = source.requiredColumns.filter((column) => !header?.has(column));
+    if (missing.length > 0) {
+      throw new Error(`Missing required CSV columns in ${source.file}: ${missing.join(', ')}`);
+    }
+  };
+
   const finishRow = (): void => {
     if (headerIndex === undefined) {
       const map = new Map<string, number>();
       for (let c = 0; c < cellCount; c++) map.set(cells[c] as string, c); // later dup column wins
+      checkHeader(map);
       headerIndex = map;
     } else if (!(cellCount === 1 && cells[0] === '')) {
       // Skip a stray fully-empty trailing line (one empty cell, no real data).
@@ -116,6 +134,7 @@ export function forEachRow(text: string, visit: (row: CsvRow) => void): void {
     pushField();
     finishRow();
   }
+  if (headerIndex === undefined) checkHeader();
 }
 
 /** Trimmed string, or `undefined` when the cell is empty. */

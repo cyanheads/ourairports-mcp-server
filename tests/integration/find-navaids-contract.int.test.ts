@@ -17,6 +17,133 @@ vi.mock('@/services/airport-data/airport-data-service.js', async (orig) => {
 
 const { findNavaidsTool } = await import('@/mcp-server/tools/definitions/find-navaids.tool.js');
 
+it('preserves the unrestricted airport association order and the coordinate default', async () => {
+  const airport = await runToolContract(findNavaidsTool, { airport_code: 'KJFK' });
+  expect(airport.structuredContent).toMatchObject({
+    totalCount: 2,
+    navaids: [{ ident: 'JFK' }, { ident: 'CRI' }],
+  });
+  expect(airport.structuredContent).not.toHaveProperty('notice');
+  const point = { latitude: 40.639801, longitude: -73.7789 };
+  const implicit = await runToolContract(findNavaidsTool, point);
+  const explicit = await runToolContract(findNavaidsTool, { ...point, radius_km: 100 });
+  expect(implicit.structuredContent).toEqual(explicit.structuredContent);
+  expect(implicit.content).toEqual(explicit.content);
+});
+
+it('filters airport associations by radius before counting and renders the applied filter', async () => {
+  const result = await runToolContract(findNavaidsTool, { airport_code: 'KJFK', radius_km: 2 });
+  expect(result.structuredContent).toMatchObject({
+    totalCount: 1,
+    navaids: [{ ident: 'JFK', distanceKm: 0.76 }],
+    notice: expect.stringContaining('2 km'),
+  });
+  expect(JSON.stringify(result.content)).toContain('2 km');
+});
+
+it('compares the unrounded distance at the radius boundary', async () => {
+  const query = { airport_code: 'KJFK', type: 'VOR-DME' } as const;
+  const outside = await runToolContract(findNavaidsTool, { ...query, radius_km: 10.2092 });
+  const inside = await runToolContract(findNavaidsTool, { ...query, radius_km: 10.2097 });
+  expect(outside.structuredContent).toMatchObject({ totalCount: 0, navaids: [] });
+  expect(inside.structuredContent).toMatchObject({
+    totalCount: 1,
+    navaids: [{ ident: 'CRI', distanceKm: 10.21 }],
+  });
+});
+
+it.each([
+  { airport_code: 'KSEA' },
+  { ident: 'SEA' },
+  { latitude: 47.435372, longitude: -122.309608, radius_km: 1 },
+])('shows the recorded DME transmitter position and elevation for %j', async (input) => {
+  const result = await runToolContract(findNavaidsTool, input);
+  expect(result.structuredContent).toMatchObject({
+    navaids: [{ dmeLatitudeDeg: 47.435372, dmeLongitudeDeg: -122.309608, dmeElevationFt: 425 }],
+  });
+  expect(JSON.stringify(result.content)).toContain(
+    'DME position:** 47.435372, -122.309608 · elevation 425 ft',
+  );
+});
+
+it.each([
+  ['2J', 49.02, 0, '49.02, — · elevation 0 ft'],
+  ['NDLS', null, null, '—, — · elevation — ft'],
+] as const)(
+  'preserves partial or absent DME records for %s',
+  async (ident, lat, elevation, text) => {
+    const result = await runToolContract(findNavaidsTool, { ident });
+    expect(result.structuredContent).toMatchObject({
+      navaids: [{ dmeLatitudeDeg: lat, dmeLongitudeDeg: null, dmeElevationFt: elevation }],
+    });
+    expect(JSON.stringify(result.content)).toContain(`DME position:** ${text}`);
+  },
+);
+
+it('explains an empty radius-filtered set and composes the limit warning', async () => {
+  const result = await runToolContract(findNavaidsTool, {
+    airport_code: 'KJFK',
+    type: 'VOR-DME',
+    radius_km: 2,
+    limit: 51,
+  });
+  const notice = /clamped to 50.*No associated navaids of type VOR-DME within 2 km/;
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toMatchObject({
+    totalCount: 0,
+    navaids: [],
+    notice: expect.stringMatching(notice),
+  });
+  expect(JSON.stringify(result.content)).toMatch(notice);
+});
+
+it('pages through radius-filtered associations and explains a past-end page', async () => {
+  const query = { airport_code: 'KJFK', radius_km: 100, limit: 1 };
+  const first = await runToolContract(findNavaidsTool, query);
+  expect(first.structuredContent).toMatchObject({
+    totalCount: 2,
+    navaids: [{ ident: 'JFK' }],
+    nextOffset: 1,
+    notice: expect.stringMatching(/100 km.*Continue with offset 1/),
+  });
+  expect(JSON.stringify(first.content)).toMatch(/100 km.*Continue with offset 1/);
+  const last = await runToolContract(findNavaidsTool, { ...query, offset: 1 });
+  expect(last.structuredContent).toMatchObject({ totalCount: 2, navaids: [{ ident: 'CRI' }] });
+  expect(last.structuredContent).not.toHaveProperty('nextOffset');
+  const past = await runToolContract(findNavaidsTool, { ...query, radius_km: 2, offset: 1 });
+  const notice = /2 km.*offset 1 is past/;
+  expect(past.structuredContent).toMatchObject({
+    totalCount: 1,
+    navaids: [],
+    notice: expect.stringMatching(notice),
+  });
+  expect(past.structuredContent).not.toHaveProperty('nextOffset');
+  expect(JSON.stringify(past.content)).toMatch(notice);
+});
+
+it('discloses the ignored radius in ident mode on both surfaces', async () => {
+  const result = await runToolContract(findNavaidsTool, { ident: 'SEA', radius_km: 5 });
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toMatchObject({
+    mode: 'ident',
+    navaids: [{ ident: 'SEA', distanceKm: null, bearingDeg: null }],
+    notice: 'Ident mode ignored radius_km.',
+  });
+  expect(JSON.stringify(result.content)).toContain('Ident mode ignored radius_km.');
+});
+
+it.each([
+  { airport_code: 'KSEA', radius_km: 0 },
+  { ident: 'SEA', radius_km: 20017 },
+])('still rejects an out-of-bounds radius for %j', async (input) => {
+  const result = await runToolContract(findNavaidsTool, input);
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
+  });
+  expect(JSON.stringify(result.content)).toContain('radius_km');
+});
+
 it.each([
   [{ latitude: 47 }, 'longitude'],
   [{ longitude: 0 }, 'latitude'],

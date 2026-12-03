@@ -12,13 +12,14 @@ import {
   getEnrichment,
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
-import { describe, expect, it, vi } from 'vitest';
-import { loadFixtureService } from '../fixtures/load.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { loadExtendedAirportFixture, loadFixtureService } from '../fixtures/load.js';
 
 const svc = await loadFixtureService();
+let searchService = svc;
 vi.mock('@/services/airport-data/airport-data-service.js', async (orig) => {
   const actual = await orig<typeof import('@/services/airport-data/airport-data-service.js')>();
-  return { ...actual, getAirportDataService: () => svc };
+  return { ...actual, getAirportDataService: () => searchService };
 });
 
 const { searchAirportsTool } = await import(
@@ -319,6 +320,74 @@ describe('searchAirportsTool content rendering', () => {
     const positions = expected.map((ident) => text.indexOf(`(ident ${ident},`));
     expect(positions.every((p) => p >= 0)).toBe(true);
     expect(positions).toEqual(positions.toSorted((a, b) => a - b));
+  });
+});
+
+describe('searchAirportsTool native text and apostrophe variants', () => {
+  let cleanup: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    const fixture = await loadExtendedAirportFixture([
+      '990301,CN-0506,medium_airport,金鸭子国际机场,34,113,100,AS,CN,CN-HA,Pingdingshan,no,,,,,,',
+      '990302,CN-0507,small_airport,金鸭子小机场,34,113,100,AS,CN,CN-HA,Pingdingshan,no,,,,,,',
+      '990303,CN-0508,heliport,金鸭子直升机场,34,113,100,AS,CN,CN-HA,Pingdingshan,no,,,,,,',
+      "990304,KORD,large_airport,Chicago O'Hare International Airport,41,-88,100,NA,US,US-IL,Chicago,yes,,,,,,",
+    ]);
+    searchService = fixture.service;
+    cleanup = fixture.cleanup;
+  });
+  afterAll(async () => {
+    searchService = svc;
+    await cleanup?.();
+  });
+
+  it.each([
+    ['Pingdingshan 金鸭子国际机场', 'CN-0506', '金鸭子国际机场'],
+    ['Ohare Chicago', 'KORD', "Chicago O'Hare International Airport"],
+  ])('preserves the displayed name for %j', async (query, ident, name) => {
+    const result = await runToolContract(searchAirportsTool, { query });
+    expect(result.structuredContent).toMatchObject({ airports: [{ ident, name }], totalCount: 1 });
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining(`**${name}** (ident ${ident},`),
+    });
+  });
+
+  it('pages a native prefix through two continuations and past the end', async () => {
+    const inputs = { query: '金鸭子', country: 'CN', limit: 1 };
+    for (const [offset, ident] of ['CN-0506', 'CN-0507', 'CN-0508'].entries()) {
+      const page = await runToolContract(searchAirportsTool, { ...inputs, offset });
+      expect(page.structuredContent).toMatchObject({ airports: [{ ident }], totalCount: 3 });
+      expect(page.content[0]).toMatchObject({ text: expect.stringContaining(ident) });
+      if (offset < 2) {
+        expect(page.structuredContent).toMatchObject({
+          cap: 1,
+          truncated: true,
+          nextOffset: offset + 1,
+        });
+        expect(JSON.stringify(page.content)).toContain(`**nextOffset:** ${offset + 1}`);
+      } else {
+        expect(page.structuredContent).not.toHaveProperty('nextOffset');
+      }
+    }
+    const past = await runToolContract(searchAirportsTool, { ...inputs, offset: 3 });
+    expect(past.structuredContent).toMatchObject({
+      airports: [],
+      totalCount: 3,
+      notice: expect.stringContaining('Offset 3'),
+    });
+    expect(JSON.stringify(past.content)).toContain('Offset 3');
+  });
+
+  it.each([
+    ["'’ʼ", 'contains no searchable terms'],
+    ['CN-0506 不存在于此机场', 'No airports matched'],
+  ])('explains why %j is empty on both surfaces', async (query, notice) => {
+    const result = await runToolContract(searchAirportsTool, { query });
+    expect(result.structuredContent).toMatchObject({
+      airports: [],
+      totalCount: 0,
+      notice: expect.stringContaining(notice),
+    });
+    expect(JSON.stringify(result.content)).toContain(notice);
   });
 });
 
