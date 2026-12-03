@@ -33,22 +33,13 @@ import {
   SNAPSHOT_FILE,
   type Snapshot,
 } from '../src/services/airport-data/snapshot.js';
+import { BUNDLE_FILES } from './build-data-files.js';
 
 const ROOT_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_DIR = join(ROOT_DIR, 'data');
 
 /** The daily-updated mirror — the canonical bulk distribution (ourairports.com has no query API). */
 const MIRROR_BASE = 'https://davidmegginson.github.io/ourairports-data';
-
-/** The six files, with a sanity floor on expected size to catch a truncated/HTML download. */
-const FILES: readonly { name: string; minBytes: number }[] = [
-  { name: 'airports.csv', minBytes: 8_000_000 },
-  { name: 'runways.csv', minBytes: 2_000_000 },
-  { name: 'navaids.csv', minBytes: 800_000 },
-  { name: 'airport-frequencies.csv', minBytes: 700_000 },
-  { name: 'countries.csv', minBytes: 10_000 },
-  { name: 'regions.csv', minBytes: 200_000 },
-] as const;
 
 const HEADER_SNIFF = /^(?:"?id"?,)/;
 
@@ -155,10 +146,10 @@ function mirrorDeployTime(
 
 async function download(): Promise<void> {
   await mkdir(DATA_DIR, { recursive: true });
-  console.log(`Downloading ${FILES.length} OurAirports CSVs → ${DATA_DIR}`);
+  console.log(`Downloading ${BUNDLE_FILES.length} OurAirports CSVs → ${DATA_DIR}`);
 
   const results = await Promise.all(
-    FILES.map(async ({ name, minBytes }) => {
+    BUNDLE_FILES.map(async ({ name, minBytes }) => {
       const { text, lastModified } = await fetchFile(name);
       const bytes = Buffer.byteLength(text, 'utf-8');
       if (bytes < minBytes) {
@@ -198,7 +189,7 @@ async function check(): Promise<void> {
     );
   }
   const missing: string[] = [];
-  for (const { name, minBytes } of FILES) {
+  for (const { name, minBytes } of BUNDLE_FILES) {
     if (!present.includes(name)) {
       missing.push(name);
       continue;
@@ -229,19 +220,22 @@ async function check(): Promise<void> {
     );
   }
   console.log(
-    `All ${FILES.length} data files present and above size floor; data as of ${snapshot.sourceLastModified}.`,
+    `All ${BUNDLE_FILES.length} data files present and above size floor; data as of ${snapshot.sourceLastModified}.`,
   );
 }
 
-async function main(): Promise<void> {
-  if (process.argv.includes('--check')) {
-    await check();
-  } else {
-    await download();
+/** Run the bundle CLI and exit with status 1 if the selected operation fails. */
+export async function runBuildData(args: readonly string[]): Promise<void> {
+  try {
+    if (args.includes('--check')) {
+      await check();
+    } else {
+      await download();
+    }
+  } catch (err) {
+    console.error('build-data failed:', err instanceof Error ? err.message : err);
+    process.exit(1);
   }
 }
 
-main().catch((err) => {
-  console.error('build-data failed:', err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+if (import.meta.main) await runBuildData(process.argv.slice(2));

@@ -5,6 +5,8 @@
  * @module tests/services/build-data.test
  */
 import { afterEach, expect, it, vi } from 'vitest';
+import { runBuildData as runCli } from '../../scripts/build-data.js';
+import { BUNDLE_FILES } from '../../scripts/build-data-files.js';
 
 const io = vi.hoisted(() => ({
   writeFile: vi.fn(),
@@ -15,6 +17,11 @@ const io = vi.hoisted(() => ({
 }));
 vi.mock('node:fs/promises', () => io);
 
+vi.mock(import('../../scripts/build-data-files.js'), async (importOriginal) => {
+  const { BUNDLE_FILES } = await importOriginal();
+  return { BUNDLE_FILES: BUNDLE_FILES.map(({ name }) => ({ name, minBytes: 16 })) };
+});
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -22,18 +29,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const FLOORS: Record<string, number> = {
-  'airports.csv': 8_000_000,
-  'runways.csv': 2_000_000,
-  'navaids.csv': 800_000,
-  'airport-frequencies.csv': 700_000,
-  'countries.csv': 10_000,
-  'regions.csv': 200_000,
-};
+const FILENAMES = BUNDLE_FILES.map(({ name }) => name);
 const VALID_CSV: Record<string, string> = {
+  'airport-frequencies.csv': 'id,airport_ref,type\n1,1,TWR\n',
   'countries.csv': 'id,code,name\n1,US,"United States, America"\n',
   'regions.csv': 'id,code,iso_country\n1,US-WA,US\n',
   'airports.csv': 'id,iso_country,iso_region\n1,US,US-WA\n',
+  'navaids.csv': 'id,ident,name\n1,SEA,Seattle\n',
+  'runways.csv': 'id,airport_ref\n1,1\n',
 };
 /** One GitHub Pages deploy time, as every mirror file reports it. */
 const LAST_MODIFIED = 'Wed, 25 Nov 2026 02:53:49 GMT';
@@ -43,7 +46,7 @@ const SNAPSHOT = {
   fetchedAt: '2026-11-26T01:04:17.000Z',
 };
 
-/** Serve each mirror file at its size floor with a per-file Last-Modified header (null omits it). */
+/** Serve each mirror file with a per-file Last-Modified header (null omits it). */
 function stubMirror(
   files: Record<string, string> = VALID_CSV,
   lastModified: (name: string) => string | null = () => LAST_MODIFIED,
@@ -53,7 +56,7 @@ function stubMirror(
     vi.fn(async (url: string) => {
       const name = url.split('/').at(-1)!;
       const header = lastModified(name);
-      return new Response((files[name] ?? 'id,name\n').padEnd(FLOORS[name]!, '\n'), {
+      return new Response(files[name], {
         headers: header === null ? {} : { 'last-modified': header },
       });
     }),
@@ -62,12 +65,9 @@ function stubMirror(
 
 /** Serve an already-bundled data/ directory to `--check`; `snapshot` null means absent. */
 function stubBundle(snapshot: string | null): void {
-  io.readdir.mockResolvedValue([
-    ...Object.keys(FLOORS),
-    ...(snapshot === null ? [] : ['snapshot.json']),
-  ]);
+  io.readdir.mockResolvedValue([...FILENAMES, ...(snapshot === null ? [] : ['snapshot.json'])]);
   io.stat.mockImplementation(async (path: string) => ({
-    size: FLOORS[path.split('/').at(-1)!] ?? 0,
+    size: BUNDLE_FILES.find(({ name }) => name === path.split('/').at(-1))?.minBytes ?? 0,
   }));
   io.readFile.mockImplementation(async (path: string) => {
     const name = path.split('/').at(-1)!;
@@ -80,28 +80,18 @@ function stubBundle(snapshot: string | null): void {
   });
 }
 
-/** Import the script (main() runs on import) and wait until it exits or reports completion. */
+/** Exercise the CLI's selected operation and capture its exit status and output. */
 async function runBuildData(argv: string[] = []) {
   const fail = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
   const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   // A repeated spyOn returns the live spy; drop the previous run's calls.
   for (const spy of [fail, stderr, log]) spy.mockClear();
-  process.argv.push(...argv);
-  try {
-    vi.resetModules();
-    await import('../../scripts/build-data.js');
-  } finally {
-    process.argv.splice(process.argv.length - argv.length, argv.length);
-  }
-  const finished = () =>
+  await runCli(argv);
+  expect(
     fail.mock.calls.length > 0 ||
-    log.mock.calls.some(([line]) => /Data bundle written|data files present/.test(String(line)));
-  // Wait in event-loop turns, not timer polls: vi.waitFor advances a faked Date.
-  for (let turn = 0; turn < 10_000 && !finished(); turn++) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  expect(finished()).toBe(true);
+      log.mock.calls.some(([line]) => /Data bundle written|data files present/.test(String(line))),
+  ).toBe(true);
   return { fail, stderr: JSON.stringify(stderr.mock.calls) };
 }
 
@@ -110,6 +100,37 @@ function writtenSnapshot(): unknown {
   const call = io.writeFile.mock.calls.find(([path]) => String(path).endsWith('/snapshot.json'));
   return call ? JSON.parse(String(call[1])) : undefined;
 }
+
+it('keeps the six production byte floors', async () => {
+  const { BUNDLE_FILES: productionFiles } = await vi.importActual<
+    typeof import('../../scripts/build-data-files.js')
+  >('../../scripts/build-data-files.js');
+  expect(productionFiles).toEqual([
+    { name: 'airports.csv', minBytes: 8_000_000 },
+    { name: 'runways.csv', minBytes: 2_000_000 },
+    { name: 'navaids.csv', minBytes: 800_000 },
+    { name: 'airport-frequencies.csv', minBytes: 700_000 },
+    { name: 'countries.csv', minBytes: 10_000 },
+    { name: 'regions.csv', minBytes: 200_000 },
+  ]);
+});
+
+it('rejects a valid CSV header below the byte floor before writing any file', async () => {
+  stubMirror({ ...VALID_CSV, 'runways.csv': 'id,name\n' });
+  const { fail, stderr } = await runBuildData();
+  expect(fail).toHaveBeenCalledWith(1);
+  expect(io.writeFile).not.toHaveBeenCalled();
+  expect(stderr).toContain('Downloaded runways.csv is 8 bytes, below the 16-byte floor');
+});
+
+it('accepts a UTF-8 payload exactly at the byte floor', async () => {
+  const csv = 'id,name\n1,é中\n';
+  stubMirror({ ...VALID_CSV, 'runways.csv': csv });
+  const { fail, stderr } = await runBuildData();
+  expect(fail).not.toHaveBeenCalled();
+  expect(stderr).toBe('[]');
+  expect(io.writeFile).toHaveBeenCalledWith(expect.stringMatching(/runways\.csv$/), csv, 'utf-8');
+});
 
 it.each([
   ['countries.csv', 'id,code,name\n1,USA,Example\n', 'country'],
@@ -147,7 +168,7 @@ it('writes snapshot.json beside the CSVs from the mirror Last-Modified and the b
   const { fail } = await runBuildData();
   expect(fail).not.toHaveBeenCalled();
   expect(io.writeFile.mock.calls.map(([path]) => String(path).split('/').at(-1)).sort()).toEqual(
-    [...Object.keys(FLOORS), 'snapshot.json'].sort(),
+    [...FILENAMES, 'snapshot.json'].sort(),
   );
   expect(writtenSnapshot()).toEqual(SNAPSHOT);
 });

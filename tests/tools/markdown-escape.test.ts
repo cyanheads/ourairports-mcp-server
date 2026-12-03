@@ -140,9 +140,10 @@ describe('escapeMarkdown running time', () => {
     escapeMarkdown(input, 'line-start');
     let best = Number.POSITIVE_INFINITY;
     for (let run = 0; run < 7; run++) {
-      const started = performance.now();
+      const started = process.threadCpuUsage();
       escapeMarkdown(input, 'line-start');
-      best = Math.min(best, performance.now() - started);
+      const cpu = process.threadCpuUsage(started);
+      best = Math.min(best, (cpu.user + cpu.system) / 1000);
     }
     return best;
   };
@@ -234,21 +235,23 @@ describe('recorded airport text CPU scaling', () => {
     return (elapsed.user + elapsed.system) / calls;
   }
 
-  it.each(cases)('bounds CPU growth on $name', ({ render, build, max }) => {
-    const baseline = build(5_000);
-    render(baseline);
+  describe.each(cases)('bounds CPU growth on $name', ({ render, build, max }) => {
     for (let size = 10_000; size <= max; size *= 2) {
-      const input = build(size);
-      let bestGrowth = Infinity;
-      let bestTime = Infinity;
-      for (let run = 0; run < 5; run++) {
-        const small = cpuMicros(render, baseline, 10);
-        const large = cpuMicros(render, input, 1);
-        bestGrowth = Math.min(bestGrowth, large / Math.max(small, 1));
-        bestTime = Math.min(bestTime, large);
-      }
-      expect(bestGrowth).toBeLessThan(256);
-      expect(bestTime).toBeLessThan(200_000);
+      it(`checks ${size} characters against the 5,000-character baseline`, () => {
+        const baseline = build(5_000);
+        render(baseline);
+        const input = build(size);
+        let bestGrowth = Infinity;
+        let bestTime = Infinity;
+        for (let run = 0; run < 5; run++) {
+          const small = cpuMicros(render, baseline, 10);
+          const large = cpuMicros(render, input, 1);
+          bestGrowth = Math.min(bestGrowth, large / Math.max(small, 1));
+          bestTime = Math.min(bestTime, large);
+        }
+        expect(bestGrowth).toBeLessThan(256);
+        expect(bestTime).toBeLessThan(200_000);
+      });
     }
   });
 });
