@@ -2,7 +2,7 @@
 /**
  * @fileoverview ourairports-mcp-server entry point. Builds the bundled
  * OurAirports indices once at setup() and serves six read-only lookup/geo
- * tools plus the airport:// resource against them — zero runtime API.
+ * tools plus the airport:// resource against them without an upstream API.
  * @module index
  */
 
@@ -15,6 +15,7 @@ await createApp({
   name: 'ourairports-mcp-server',
   title: 'ourairports-mcp-server',
   sessionMode: 'stateless',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   cacheHints: {
     'tools/list': { ttlMs: 86_400_000, cacheScope: 'public' },
     'prompts/list': { ttlMs: 86_400_000, cacheScope: 'public' },

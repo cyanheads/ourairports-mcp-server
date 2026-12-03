@@ -273,6 +273,32 @@ describe('getAirportTool content rendering', () => {
     );
   });
 
+  it('preserves a hash-only airport name as text in the heading', async () => {
+    const resolved = svc.resolveByCode('GR-0109');
+    if (!resolved) throw new Error('Missing GR-0109 fixture.');
+    vi.spyOn(svc, 'resolveByCode').mockReturnValueOnce({
+      ...resolved,
+      airport: { ...resolved.airport, name: '#######' },
+    });
+
+    const { text, structured } = await call('GR-0109');
+    expect(structured.airport.name).toBe('#######');
+    expect(text.split('\n')[0]).toBe('## \\#######');
+  });
+
+  it('escapes a hash-only line in recorded keywords', async () => {
+    const resolved = svc.resolveByCode('GR-0109');
+    if (!resolved) throw new Error('Missing GR-0109 fixture.');
+    vi.spyOn(svc, 'resolveByCode').mockReturnValueOnce({
+      ...resolved,
+      airport: { ...resolved.airport, keywords: 'Kasteli\n#######' },
+    });
+
+    const { text, structured } = await call('GR-0109');
+    expect(structured.airport.keywords).toBe('Kasteli\n#######');
+    expect(text).toContain('**Keywords:** Kasteli\\\n\\#######');
+  });
+
   it('escapes a backtick in the municipality (BR-2199)', async () => {
     const { text, structured } = await call('BR-2199');
     expect(structured.airport.municipality).toBe('Lambari d`Oeste');
