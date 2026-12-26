@@ -2,9 +2,9 @@
 
 **Server:** ourairports-mcp-server
 **Version:** 0.3.2
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -311,7 +311,7 @@ Available skills:
 | `add-app-tool` | Scaffold an MCP App tool + paired UI resource |
 | `add-resource` | Scaffold a new resource definition |
 | `add-prompt` | Scaffold a new prompt definition |
-| `add-skill` | Author a skill the server publishes in root `skills/`. Covers structure, validation, and delivery. |
+| `add-skill` | Author a skill the server publishes in root `skills/` for the agents that use it — when one earns its place, structure, validation, delivery |
 | `add-service` | Scaffold a new service integration |
 | `add-provider` | Scaffold a service provider implementation |
 | `add-export` | Add a framework export surface |
@@ -358,7 +358,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run build:data` | Fetch the six OurAirports CSVs from the daily GitHub mirror and bundle them into `data/`. Run before `build` and in the Docker build stage; `--check` verifies already-bundled files without downloading. |
 | `bun run rebuild` | Clean + build |
 | `bun run clean` | Remove build artifacts |
-| `bun run devcheck` | Lint + format + typecheck + security + changelog sync |
+| `bun run devcheck` | Lint, format, typecheck source and tests plus scripts via `tsconfig.scripts.json`, check security and changelog sync |
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
@@ -373,6 +373,11 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
+
+**Dependency constraints**
+
+- `devcheck.config.json` exempts `fast-check` from the outdated check. Keep it on the latest compatible 4.x patch (currently 4.11.1) until `@cyanheads/mcp-ts-core` widens its `^4.9.0` peer range to include 5.x.
+- The `@opentelemetry/api` override keeps the SDK and framework on 1.10.0. With separate copies, the framework cannot see a tracer or meter registered first by the SDK’s 1.9.1 copy. Remove the override when both resolve to the same version.
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 

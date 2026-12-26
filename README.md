@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.3.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/ourairports-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/ourairports-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/ourairports-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.3.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/ourairports-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/ourairports-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/ourairports-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -43,8 +43,8 @@ Airports, runways, navaids, and radio frequencies worldwide from the public-doma
 | `ourairports_search_runways` | Search runways by surface, dimensions, lighting, and airport facets, with optional nearest-first or longest-first ordering. One row per matching runway. |
 | `ourairports_get_airport` | Full record for one airport resolved by any code (IATA/ICAO/GPS/local/ident), with its runways and radio frequencies inline. |
 | `ourairports_find_airports` | Airports within a radius of a coordinate, ranked nearest-first by great-circle distance, with distance and bearing. |
-| `ourairports_find_navaids` | Navigation aids near a coordinate, serving an airport, or sharing an exact navaid ident. |
-| `ourairports_list_countries` | Countries with airport counts and optional nested regions, filtered by country and/or continent. The lookup table for valid `country`/`region` filters on both search tools. |
+| `ourairports_find_navaids` | Find navigation aids by coordinates, airport, exact navaid ident, country, or associated airport region. |
+| `ourairports_list_countries` | Countries with airport counts and optional nested regions, filtered by country and/or continent. The lookup table for valid `country`/`region` filters in airport, runway, and navaid searches. |
 
 ### Resources
 
@@ -66,9 +66,10 @@ Page ceilings are 100 rows for search and 50 for find. Explicit positive integer
 
 ### `ourairports_search_airports` <sub>tool</sub>
 
-- Search recorded names, municipalities, and keywords in their original scripts. Mixed-script queries require every meaningful term. Joined and split apostrophe spellings both work, so `Ohare Chicago` and `O Hare Chicago` find O’Hare.
+- Search recorded names, municipalities, and keywords in their original scripts. Mixed-script queries require every meaningful term. Search accepts straight and curly apostrophes, the modifier letter apostrophe, the ʻokina, and the grave and spacing acute accents. `Kahoʻolawe`, `Kaho'olawe`, `Kahoolawe`, and `Kaho olawe` find the same helipads. `Ohare Chicago` and `O Hare Chicago` find O’Hare.
 - Exact codes match across IATA, ICAO, GPS, local code, and ident; hyphenated codes match whole. A query that is one exact code leads with its holders and the airports whose municipality contains that word as a whole word; airports that only carry it in their name rank after them. Name tokens also accept `intl`, `rgnl`, `muni`, `fld`, `mem`, `ft`, and `mt` alongside their full spellings, and `st`/`saint` and `ste`/`sainte` in both directions; the typed form keeps matching too. Letters such as ł, ø, and ß fold to ASCII, so `lodz` finds Łódź. Stopword-only or punctuation-only queries retain their no-searchable-terms result; use `ourairports_get_airport` for an explicit code
 - Faceted filters: `country` (two letters), `region` (two letters followed by one or two hyphen-separated segments of 1–3 letters/digits), `type`, and `scheduled_service`. Codes are case-insensitive with surrounding whitespace ignored; literal `""` is unset, whitespace-only is invalid. Malformed codes fail argument validation; codes absent from the bundled tables raise `unknown_country` / `unknown_region` with discovery guidance. Valid codes with no matching airports remain empty successes
+- `min_elevation_ft` and `max_elevation_ft` are inclusive bounds on airport field elevation in feet above mean sea level. Either bound excludes airports with unknown elevations. Use negative values for elevations below sea level. The minimum cannot exceed the maximum.
 - `scheduled_service` keeps airports with (`true`) or without (`false`) scheduled airline service; omit it for both. OurAirports records airline service at the field, not current schedules or routes
 - Closed airports excluded by default; opt in with `include_closed`, or set `type` to `closed` to select only closed airports
 - An empty result's notice names the filters set and suggests only changes that could add rows
@@ -78,7 +79,8 @@ Page ceilings are 100 rows for search and 50 for find. Explicit positive integer
 
 ### `ourairports_search_runways` <sub>tool</sub>
 
-- Airport facets (`country`, `region`, `type`, `scheduled_service`) narrow the airports first; runway facets (`surface`, `min_length_ft`, `min_width_ft`, `lighted`) then filter their runways
+- Airport facets (`country`, `region`, `type`, `scheduled_service`, `min_elevation_ft`, `max_elevation_ft`) narrow the airports first; runway facets (`surface`, `min_length_ft`, `min_width_ft`, `lighted`) then filter their runways
+- Elevation bounds use the airport's field elevation, even when the runway ends have different elevations. For example, `{"scheduled_service":true,"min_elevation_ft":7000,"sort":"length_desc"}` ranks runways at airports with scheduled service at or above 7,000 ft.
 - Country/region facets follow the same shape, empty-string, normalization, and bundled-membership rules as `ourairports_search_airports`; valid empty selections remain successful
 - `surface` accepts a case-insensitive substring or a nonempty array of substrings matched with OR. Raw values have no controlled vocabulary: `asp` matches ASP, ASPH, and Asphalt; `con` and `pem` cover other recorded surfaces
 - Optional `latitude` + `longitude` ranks qualifying runways by the parent airport's coordinates, with `radius_km` from 1–20,016 (default 100). Both coordinates are required together; a radius alone is invalid
@@ -95,6 +97,7 @@ Page ceilings are 100 rows for search and 50 for find. Explicit positive integer
 ### `ourairports_get_airport` <sub>tool</sub>
 
 - Resolves a single `code` case-insensitively across all five identifier spaces (priority: ident → ICAO → IATA → GPS → local); surrounding whitespace is ignored
+- The advertised key is `code`. Calls also accept `ident`, `airport_code`, or `airportIdent` in its place. Send only one key. All four use the same resolution priority.
 - Runways and radio frequencies inline; `include` trims the response to a subset, and the output's `included` field distinguishes a relation omitted by `include` from one that genuinely has no records
 - Echoes the airport's complete code set plus a `resolvedVia` / `resolutionNote`; when other airports carry the same code, the note names each one (ident, country, code space) and says whether resolution priority or dataset row order picked this airport, so a wrong resolution is self-correcting — pass the other airport's ident
 - Runways carry full-surface `lengthFt`, per-end displaced thresholds, and each end center's latitude, longitude, and elevation in feet above mean sea level
@@ -117,13 +120,16 @@ Page ceilings are 100 rows for search and 50 for find. Explicit positive integer
 ### `ourairports_find_navaids` <sub>tool</sub>
 
 - **Coordinate mode:** `latitude` + `longitude` (+ optional `radius_km`, 1–20,016, default 100) ranks navaids nearest-first with distance and bearing
-- **Airport mode:** `airport_code` returns the navaids serving that airport in dataset order, with distance and bearing from the airport reference point. An explicit `radius_km` filters those associations before counting and paging. Omit it for all associations
+- **Airport mode:** `airport_code` (alias `airportIdent`) returns the navaids serving that airport in dataset order, with distance and bearing from the airport reference point. An explicit `radius_km` filters those associations before counting and paging. Omit it to skip the distance filter
 - **Ident mode:** `ident` matches an exact navaid code, case-insensitively after trimming, and returns all holders in dataset order, including navaids without an associated airport. `type` can narrow shared idents
+- **Geography mode** lists navaids in dataset order when `country` or `region` is supplied without coordinates, an airport, or a navaid ident. Geography and ident modes report when they ignore `radius_km`.
+- In every mode, `country` selects the navaid's recorded country. `region` selects the region of its associated airport. These filters can cross borders. For example, `{"country":"CA","region":"US-MI"}` finds Windsor YQG, which serves KDET. Use `ourairports_list_countries` for codes.
+- A region filter excludes aids without a known airport region. A notice counts such aids in the selected country, or the region's country when `country` is omitted, after applying the other filters.
 - Exactly one complete mode required — overlapping modes, no mode, or incomplete coordinates raise `mode_conflict`; incomplete-coordinate messages name the missing counterpart
 - `frequencyKhz` is the stored value for every type (a VOR on 114.5 MHz reads 114500); `frequencyMhz` carries the VHF frequency of a VOR or VOR-DME and the paired VHF frequency of a DME, TACAN, or VORTAC, and is `null` for NDB and NDB-DME, which tune in kHz; an upstream `-1` placeholder reads as `null`
 - `dmeLatitudeDeg`, `dmeLongitudeDeg`, and `dmeElevationFt` preserve each recorded DME transmitter component or return `null` when absent. Distances use the main navaid position.
 - Each navaid carries its service-volume metadata as recorded upstream: `usageType` (HI, LO, BOTH, TERMINAL, RNAV), `power`, `magneticVariationDeg` (actual, positive east), `slavedVariationDeg` (the variation built into the radials), and `dmeFrequencyKhz` (the DME's paired VHF frequency) — `null` where the dataset has no value
-- `totalCount` is the match count before paging in every mode. Ident-mode results have null distance and bearing; `airportIdent` is populated only in airport mode
+- `totalCount` is the match count before paging in every mode. Ident and geography results have null distance and bearing; `airportIdent` is populated only in airport mode
 - Airport mode distinguishes "airport not found" (`unknown_code` error) from "airport found but has no associated navaids" (empty list with a note)
 - Airport mode adds a `resolutionNote` when `airport_code` is also a code of other airports, naming them by ident — the same note `ourairports_get_airport` returns
 
@@ -135,7 +141,7 @@ Page ceilings are 100 rows for search and 50 for find. Explicit positive integer
 - Use `{ "country": "US", "include_regions": true }` for one country's regions. Unscoped `include_regions` returns the entire region table; unscoped and continent-only requests remain accepted
 - `country` uses the search tools' shape, normalization, and membership rules; `""` is unset, whitespace-only is invalid, and an absent code raises `unknown_country`
 - Airport counts exclude closed airports
-- Countries sorted by name; the lookup table for valid `country` / `region` filters used by `ourairports_search_airports` and `ourairports_search_runways`
+- Countries sorted by name; the lookup table for valid `country` / `region` filters used by `ourairports_search_airports`, `ourairports_search_runways`, and `ourairports_find_navaids`
 - A country/continent mismatch returns an empty success with a notice naming both filters; `totalCount` counts returned countries
 
 ---

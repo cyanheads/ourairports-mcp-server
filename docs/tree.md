@@ -1,6 +1,6 @@
 # ourairports-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 11:37:00
+Generated on: 2026-12-26 12:05:22
 
 ```text
 ourairports-mcp-server/
@@ -158,6 +158,7 @@ ourairports-mcp-server/
 │   │   └── tools/
 │   │       ├── definitions/
 │   │       │   ├── _schemas.ts
+│   │       │   ├── field-elevation.ts
 │   │       │   ├── find-airports.tool.ts
 │   │       │   ├── find-navaids.tool.ts
 │   │       │   ├── get-airport.tool.ts
@@ -245,6 +246,7 @@ ourairports-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
