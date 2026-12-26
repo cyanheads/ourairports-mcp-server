@@ -850,6 +850,40 @@ describe('native-script text search (#40)', () => {
   });
 });
 
+describe('apostrophe variants (#48)', () => {
+  const extra = withExtraAirports([
+    '990212,US-2147,heliport,Luamakika Helipad,20,-156,100,OC,US,US-HI,Kahoʻolawe,no,,,,,,',
+    "990213,US-2678,heliport,Hakioawa Heliport,20,-156,100,OC,US,US-HI,Kaho'olawe,no,,,,,,",
+    '990214,SDCP,heliport,Hotel Sant`anna Heliport,-22,-46,100,SA,BR,BR-SP,Amparo,no,,,,,,',
+    '990215,SCCH,medium_airport,Gral. Bernardo O´Higgins Airport,-36,-72,100,SA,CL,CL-NB,Chillan,no,,,,,,',
+    '990216,AP-KEY,heliport,Island Helipad,21,-156,100,OC,US,US-HI,,no,,,,,,,Pūko‘o',
+  ]);
+
+  it('keeps split matches and distinguishes combining accents from spacing marks', () => {
+    expect(extra.idents('Sant Anna')).toEqual(['SDCP']);
+    expect(extra.idents('O Higgins')).toEqual(['SCCH']);
+    expect(extra.idents('Puko o')).toEqual(['AP-KEY']);
+    expect(extra.idents('O Higgi\u0301ns')).toEqual(['SCCH']);
+    // NFKD expands ŉ to a modifier apostrophe followed by n.
+    expect(extra.idents('Saŉt Anna')).toEqual(['SDCP']);
+  });
+
+  it.each(["Kaho'olawe", 'Kahoʻolawe', 'Kaho olawe', 'Kahoolawe'])(
+    'finds both recorded municipality spellings for %s',
+    (query) => {
+      expect(extra.idents(query)).toEqual(['US-2678', 'US-2147']);
+    },
+  );
+
+  it.each([
+    ['Santanna', 'SDCP'],
+    ['Ohiggins', 'SCCH'],
+    ['Pukoo', 'AP-KEY'],
+  ])('indexes the joined spelling %s', (query, ident) => {
+    expect(extra.idents(query)).toEqual([ident]);
+  });
+});
+
 describe('apostrophe search (#46)', () => {
   const extra = withExtraAirports([
     "990206,AP-GROUP,small_airport,Zuni O'Hare d’Alene Field,35,135,100,AS,JP,JP-26,,no,,,,,,",
@@ -870,6 +904,8 @@ describe('apostrophe search (#46)', () => {
     ['Ohare dalene', ['AP-JOINED', 'AP-GROUP']],
     ["O'Hare-d’Alene", ['AP-JOINED', 'AP-GROUP', 'AP-PREFIX', 'AP-KEYWORD']],
     ["OʼHare d'Alene", ['AP-JOINED', 'AP-GROUP', 'AP-PREFIX', 'AP-KEYWORD']],
+    ['OʻHare d‘Alene', ['AP-JOINED', 'AP-GROUP', 'AP-PREFIX', 'AP-KEYWORD']],
+    ['O´Hare d`Alene', ['AP-JOINED', 'AP-GROUP', 'AP-PREFIX', 'AP-KEYWORD']],
     ["O'Hare dalene", ['AP-JOINED', 'AP-GROUP']],
   ])(
     'matches alternate spellings without letting in a partial fragment for %j',

@@ -47,7 +47,7 @@ const NO_JOINED_TOKENS: readonly JoinedToken[] = [];
 
 /** Normalize text while preserving native-script marks and the existing Latin folds. */
 export function tokenizeSearchText(text: string): SearchText {
-  if (!/['\P{ASCII}]/u.test(text)) {
+  if (!/['`\P{ASCII}]/u.test(text)) {
     const split = text
       .toLowerCase()
       .match(/[a-z0-9]+/g)
@@ -56,12 +56,14 @@ export function tokenizeSearchText(text: string): SearchText {
   }
 
   const normalized = text
+    // NFKD turns ´ into a space and a combining acute, but can introduce ʼ (ŉ → ʼn).
+    .replaceAll('´', "'")
     .normalize('NFKD')
     .toLowerCase()
     .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
     .normalize('NFC')
     .replace(/[æđðħıłøœßþŧəᵫ]/g, (letter) => LATIN_FOLD.get(letter) ?? letter)
-    .replace(/[’ʼ]/g, "'");
+    .replace(/[’ʼʻ‘`]/g, "'");
   const words = normalized.match(
     /[\p{L}\p{N}][\p{L}\p{N}\p{M}]*(?:'[\p{L}\p{N}][\p{L}\p{N}\p{M}]*)*/gu,
   );
