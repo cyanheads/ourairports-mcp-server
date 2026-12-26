@@ -1,6 +1,6 @@
 /**
  * @fileoverview ourairports_list_countries — the lookup table for valid
- * country/region filter values used by both search tools. Lists the
+ * country/region filter values used by airport, runway and navaid searches. Lists the
  * countries present in the bundled dataset with ISO codes and airport counts,
  * optionally filtered by country and continent with regions nested.
  * @module src/mcp-server/tools/definitions/list-countries.tool
@@ -25,7 +25,7 @@ const CountrySchema = z
     code: z
       .string()
       .describe(
-        'Country code to pass as country to ourairports_search_airports or ourairports_search_runways.',
+        'Country code to pass as country to ourairports_search_airports, ourairports_search_runways or ourairports_find_navaids.',
       ),
     name: z.string().describe('Country name.'),
     continent: z
@@ -45,7 +45,7 @@ const CountrySchema = z
 export const listCountriesTool = tool('ourairports_list_countries', {
   title: 'List Countries',
   description:
-    "List countries and valid country/region filter codes for ourairports_search_airports and ourairports_search_runways, with airport counts excluding closed airports. Restrict to country for one country's regions; country and continent combine as AND. include_regions without a scope returns the entire region table, so prefer country for a one-country lookup. Unscoped and continent-only requests remain available.",
+    "List countries and valid country/region filter codes for ourairports_search_airports, ourairports_search_runways and ourairports_find_navaids, with airport counts excluding closed airports. Restrict to country for one country's regions; country and continent combine as AND. include_regions without a scope returns the entire region table, so prefer country for a one-country lookup. Unscoped and continent-only requests remain available.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   errors: [

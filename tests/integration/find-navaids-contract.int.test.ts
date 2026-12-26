@@ -1,21 +1,211 @@
 /**
- * @fileoverview SDK v2 contract coverage for the three-mode navaid tool.
+ * @fileoverview SDK v2 contract coverage for navaid searches and airport code aliases.
  * @module tests/integration/find-navaids-contract.int.test
  */
 
+import { appendFile, cp, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
 import { expect, it, vi } from 'vitest';
-import { loadFixtureService } from '../fixtures/load.js';
+import { AirportDataService } from '@/services/airport-data/airport-data-service.js';
+import { FIXTURE_DATA_DIR } from '../fixtures/load.js';
 
-const svc = await loadFixtureService();
+async function loadNavaidFixture() {
+  const dir = await mkdtemp(join(tmpdir(), 'ourairports-navaids-'));
+  try {
+    await cp(FIXTURE_DATA_DIR, dir, { recursive: true });
+    await appendFile(join(dir, 'regions.csv'), '306045,US-MI,MI,Michigan,NA,US,,\n');
+    await appendFile(
+      join(dir, 'airports.csv'),
+      '3487,KDET,medium_airport,Coleman A. Young Municipal Airport,42.40919876,-83.00990295,626,NA,US,US-MI,Detroit,no,,DET,KDET,DET,,,\n',
+    );
+    // YQG serves a US airport. SEA is an IATA code, not an airport ident in this fixture.
+    await appendFile(
+      join(dir, 'navaids.csv'),
+      [
+        '95804,Windsor_VOR-DME_CA,YQG,Windsor,VOR-DME,113800,42.2498,-82.8288,620,CA,113800,085X,,,,-6.001,-7.171,LO,HIGH, kdet ',
+        '99001,,ALT,Alternate,NDB,350,0,0,,CA,,,,,,,,,,SEA',
+        '99002,,XKO,Unassociated,NDB,350,0,0,,XK,,,,,,,,,,',
+        '99003,,UNK,Missing country,NDB,350,0,0,,,,,,,,,,,,KDET',
+      ].join('\n'),
+    );
+    const service = new AirportDataService(dir);
+    await service.load();
+    return service;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const svc = await loadNavaidFixture();
 vi.mock('@/services/airport-data/airport-data-service.js', async (orig) => {
   const actual = await orig<typeof import('@/services/airport-data/airport-data-service.js')>();
   return { ...actual, getAirportDataService: () => svc };
 });
 
 const { findNavaidsTool } = await import('@/mcp-server/tools/definitions/find-navaids.tool.js');
+const { getAirportTool } = await import('@/mcp-server/tools/definitions/get-airport.tool.js');
+
+// Aliases live outside the advertised schema and reach validation as raw arguments.
+function wireCall(tool: Parameters<typeof runToolContract>[0], input: Record<string, unknown>) {
+  return runToolContract(tool, input);
+}
+
+it.each(['code', 'ident', 'airportIdent', 'airport_code'])(
+  'accepts %s with a projected airport detail',
+  async (key) => {
+    const result = await wireCall(getAirportTool, { [key]: ' 5mo ', include: [] });
+    expect(result.structuredContent).toMatchObject({
+      airport: { ident: '5MO' },
+      resolvedVia: 'ident',
+      included: [],
+    });
+    expect(JSON.stringify(result.content)).toContain('Plattsburg');
+  },
+);
+
+it.each([
+  [getAirportTool, { ident: 'SEA', code: 'KSEA' }],
+  [getAirportTool, { ident: 'KSEA', airportIdent: 'KSEA' }],
+  [getAirportTool, { ident: 'SEA', airportIdent: 'SEA', airport_code: 'SEA' }],
+  [findNavaidsTool, { airport_code: 'KSEA', airportIdent: 'KSEA' }],
+] as const)('rejects conflicting names on %s', async (tool, input) => {
+  const result = await wireCall(tool, input);
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      data: { reason: 'invalid_arguments', recovery: { hint: expect.stringContaining('alias') } },
+    },
+  });
+  expect(JSON.stringify(result.content)).toContain('alias');
+});
+
+it.each(['iata', 'icao', 'gps_code', 'local_code', 'code'])(
+  'keeps ambiguous %s rejected',
+  async (key) => {
+    const result = await wireCall(key === 'code' ? findNavaidsTool : getAirportTool, {
+      [key]: 'SEA',
+    });
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_arguments' } },
+    });
+    expect(JSON.stringify(result.content)).toContain(key);
+  },
+);
+
+it.each([findNavaidsTool, getAirportTool])(
+  'preserves unknown code recovery through airportIdent on $name',
+  async (tool) => {
+    const result = await wireCall(tool, { airportIdent: 'NONE' });
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        data: {
+          reason: 'unknown_code',
+          recovery: { hint: expect.stringContaining('ourairports_search_airports') },
+        },
+      },
+    });
+    expect(JSON.stringify(result.content)).toContain('ourairports_search_airports');
+  },
+);
+
+it('composes the airport alias and radius with independent cross-border facets', async () => {
+  const query = { airportIdent: ' kdet ', country: ' ca ', region: ' us-mi ', radius_km: 30 };
+  const result = await wireCall(findNavaidsTool, query);
+  expect(result.structuredContent).toMatchObject({
+    mode: 'airport',
+    airportIdent: 'KDET',
+    totalCount: 1,
+    navaids: [{ ident: 'YQG', isoCountry: 'CA' }],
+  });
+  expect(JSON.stringify(result.content)).toMatch(/YQG.*30 km/);
+  for (const change of [{ country: 'US' }, { region: 'CA-BC' }, { radius_km: 1 }]) {
+    const empty = await wireCall(findNavaidsTool, { ...query, ...change });
+    expect(empty.structuredContent).toMatchObject({
+      totalCount: 0,
+      notice: expect.stringMatching(/country=.*region=/),
+    });
+    expect(JSON.stringify(empty.content)).toMatch(/country=.*region=/);
+  }
+});
+
+it('pages geography in dataset order and keeps scoped exclusions separate from the filtered total', async () => {
+  const query = { region: ' us-ny ', limit: 1, radius_km: 10 };
+  for (const [offset, ident] of [
+    [0, 'JFK'],
+    [1, 'CRI'],
+    [2, null],
+  ] as const) {
+    const result = await runToolContract(findNavaidsTool, { ...query, offset });
+    expect(result.structuredContent).toMatchObject({
+      mode: 'geography',
+      airportIdent: null,
+      totalCount: 2,
+      navaids: ident ? [{ ident, distanceKm: null, bearingDeg: null }] : [],
+      notice: expect.stringMatching(/ignored radius_km.*5 US navaids/),
+    });
+    expect(JSON.stringify(result.content)).toMatch(/geography.*ignored radius_km.*5 US navaids/);
+    if (offset === 0) expect(result.structuredContent).toMatchObject({ nextOffset: 1, cap: 1 });
+    else expect(result.structuredContent).not.toHaveProperty('nextOffset');
+    if (!ident) expect(JSON.stringify(result.content)).toMatch(/offset 2 is past.*region=US-NY/);
+  }
+});
+
+it('keeps unassociated navaids in country-only searches', async () => {
+  const result = await runToolContract(findNavaidsTool, { country: ' us ', type: 'NDB' });
+  expect(result.structuredContent).toMatchObject({
+    totalCount: 4,
+    navaids: [{ ident: 'JFK' }, { ident: 'AZW' }, { ident: 'LG' }, { ident: 'OGY' }],
+  });
+  expect(JSON.stringify(result.content)).toMatch(/JFK.*AZW.*LG.*OGY/);
+});
+
+it.each([
+  [{ ident: 'UNK', country: 'US' }, 0, 'no recorded country'],
+  [{ ident: 'UNK', region: 'US-MI' }, 1, 'Missing country'],
+  [{ region: 'US-WA', type: 'NDB' }, 0, '3 US navaids'],
+  [{ region: 'US-WA', ident: 'ALT', country: 'CA' }, 0, '1 CA navaid'],
+  [{ region: 'KS-U-A' }, 0, '1 XK navaid'],
+  [
+    { region: 'US-NY', latitude: 40.6413, longitude: -73.7781, radius_km: 60, type: 'NDB' },
+    1,
+    '2 US navaids',
+  ],
+  [{ region: 'US-MI', ident: 'YQG' }, 1, 'Windsor'],
+] as const)('scopes region matches and omissions for %j', async (input, totalCount, text) => {
+  const result = await runToolContract(findNavaidsTool, input);
+  expect(result.structuredContent).toMatchObject({ totalCount });
+  expect(JSON.stringify(result.structuredContent)).toContain(text);
+  expect(JSON.stringify(result.content)).toContain(text);
+});
+
+it.each([
+  [{ country: 'XX' }, 'unknown_country', 'ourairports_list_countries'],
+  [{ region: 'US-XX' }, 'unknown_region', 'include_regions'],
+  [{ country: '  ' }, 'invalid_arguments', 'format'],
+  [{ region: 'WA' }, 'invalid_arguments', 'format'],
+  [{ region: '', country: '' }, 'mode_conflict', 'country'],
+  [{ country: 'US', latitude: 0 }, 'mode_conflict', 'without longitude'],
+  [{ region: 'US-WA', airportIdent: 'KSEA', ident: 'SEA' }, 'mode_conflict', 'cannot be combined'],
+] as const)('explains invalid facet queries %j', async (input, reason, text) => {
+  const result = await wireCall(findNavaidsTool, input);
+  expect(result.structuredContent).toMatchObject({ error: { data: { reason } } });
+  expect(JSON.stringify(result.structuredContent)).toContain(text);
+  expect(JSON.stringify(result.content)).toContain(text);
+});
+
+it('keeps a navaid ident separate from the airport code of the same spelling', async () => {
+  const result = await runToolContract(findNavaidsTool, { ident: ' len ' });
+  expect(result.structuredContent).toMatchObject({
+    mode: 'ident',
+    airportIdent: null,
+    totalCount: 1,
+    navaids: [{ ident: 'LEN', associatedAirport: 'LELN' }],
+  });
+  expect(JSON.stringify(result.content)).toContain('Serves:** LELN');
+});
 
 it('preserves the unrestricted airport association order and the coordinate default', async () => {
   const airport = await runToolContract(findNavaidsTool, { airport_code: 'KJFK' });
@@ -165,7 +355,10 @@ it.each([
 });
 
 it.each([
-  [{}, 'Supply latitude/longitude, airport_code, or ident.'],
+  [
+    {},
+    'Supply latitude/longitude, airport_code, or ident. For geography mode, supply country or region or both.',
+  ],
   [
     { latitude: 0, longitude: 0, airport_code: 'KSEA' },
     'Both latitude/longitude and airport_code were supplied.',
@@ -173,9 +366,17 @@ it.each([
 ])('accurately describes the complete-mode conflict for %j', async (input, message) => {
   const result = await runToolContract(findNavaidsTool, input);
   expect(result.structuredContent).toMatchObject({
-    error: { code: JsonRpcErrorCode.ValidationError, message, data: { reason: 'mode_conflict' } },
+    error: {
+      code: JsonRpcErrorCode.ValidationError,
+      message,
+      data: {
+        reason: 'mode_conflict',
+        recovery: { hint: expect.stringContaining('exactly one mode') },
+      },
+    },
   });
   expect(JSON.stringify(result.content)).toContain(message);
+  expect(JSON.stringify(result.content)).toContain('exactly one mode');
 });
 
 it.each([{ latitude: 0, longitude: 0 }, { airport_code: ' ksea ' }])(

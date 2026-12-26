@@ -34,15 +34,16 @@ import { readSnapshot, type Snapshot } from './snapshot.js';
 import type {
   Airport,
   AirportFacets,
-  AirportNavaidsResult,
   CodeHolder,
   CodeResolution,
   Country,
   CountrySummary,
   Frequency,
   Navaid,
+  NavaidGeography,
+  NavaidPage,
+  NavaidWithDistance,
   NearbyAirportsResult,
-  NearbyNavaidsResult,
   Region,
   RegionSummary,
   ResolvedVia,
@@ -561,7 +562,15 @@ export class AirportDataService {
       lons.push(lon);
 
       if (navaid.associatedAirport) {
-        pushToMap(this.navaidsByAirportIdent, navaid.associatedAirport.toUpperCase(), navaid);
+        const key = navaid.associatedAirport.toUpperCase();
+        pushToMap(this.navaidsByAirportIdent, key, navaid);
+        // An orphaned ident can still be another airport's IATA or local code.
+        const airportId = this.codeIndex.get(key);
+        if (airportId !== undefined && this.codeVia.get(key) === 'ident') {
+          const airport = this.airportsById.get(airportId);
+          const region = this.region(airport?.isoRegion);
+          if (region) navaid.airportRegion = region.code;
+        }
       }
     });
 
@@ -837,8 +846,7 @@ export class AirportDataService {
 
   /**
    * Navaids within `radiusKm` of a coordinate, nearest-first, optionally
-   * filtered by navaid type, capped at `limit`; `totalMatched` counts every
-   * type-filtered in-radius navaid before the cap.
+   * filtered by type and geography before counting and paging.
    */
   nearbyNavaids(
     lat: number,
@@ -847,14 +855,21 @@ export class AirportDataService {
     limit: number,
     type: string | undefined,
     offset = 0,
-  ): NearbyNavaidsResult {
-    const accept = (i: number): boolean => {
-      if (!type) return true;
-      const navaid = this.navaidList[i];
-      return navaid?.type === type;
-    };
-    const { hits, total } = nearest(this.navaidCoords, lat, lon, radiusKm, limit, accept, offset);
+    geography?: NavaidGeography,
+  ): NavaidPage<NavaidWithDistance> {
+    const filter = navaidGeography(geography);
+    const { hits, total } = nearest(
+      this.navaidCoords,
+      lat,
+      lon,
+      radiusKm,
+      limit,
+      (i) => !type || this.navaidList[i]?.type === type,
+      offset,
+      filter && ((i) => filter.accept(this.navaidList[i] as Navaid)),
+    );
     return {
+      ...filter?.omissions,
       navaids: hits.map((h) => {
         const navaid = this.navaidList[h.index] as Navaid;
         return {
@@ -877,12 +892,14 @@ export class AirportDataService {
     limit: number,
     offset = 0,
     area?: { latitudeDeg: number; longitudeDeg: number; radiusKm: number },
-  ): AirportNavaidsResult {
+    geography?: NavaidGeography,
+  ): NavaidPage {
     return navaidPage(
       this.navaidsByAirportIdent.get(ident.toUpperCase()),
       type,
       limit,
       offset,
+      geography,
       area,
     );
   }
@@ -893,8 +910,25 @@ export class AirportDataService {
     type: string | undefined,
     limit: number,
     offset = 0,
-  ): AirportNavaidsResult {
-    return navaidPage(this.navaidIdentIndex.get(ident.trim().toUpperCase()), type, limit, offset);
+    geography?: NavaidGeography,
+  ): NavaidPage {
+    return navaidPage(
+      this.navaidIdentIndex.get(ident.trim().toUpperCase()),
+      type,
+      limit,
+      offset,
+      geography,
+    );
+  }
+
+  /** Page through the whole dataset in source order when geography is the only anchor. */
+  navaidsByGeography(
+    geography: NavaidGeography,
+    type: string | undefined,
+    limit: number,
+    offset = 0,
+  ): NavaidPage {
+    return navaidPage(this.navaidList, type, limit, offset, geography);
   }
 
   /**
@@ -948,10 +982,40 @@ export class AirportDataService {
  * only an untyped scan. Reads fields only: nothing is allocated per airport.
  */
 function passesAirportFacets(airport: Airport, facets: AirportFacets): boolean {
-  const { type, scheduledService } = facets;
+  const { type, scheduledService, minElevationFt, maxElevationFt } = facets;
   if (type ? airport.type !== type : !facets.includeClosed && airport.type === 'closed')
     return false;
-  return scheduledService === undefined || airport.scheduledService === scheduledService;
+  if (scheduledService !== undefined && airport.scheduledService !== scheduledService) return false;
+  const { elevationFt } = airport;
+  if (elevationFt === undefined)
+    return minElevationFt === undefined && maxElevationFt === undefined;
+  return (
+    (minElevationFt === undefined || elevationFt >= minElevationFt) &&
+    (maxElevationFt === undefined || elevationFt <= maxElevationFt)
+  );
+}
+
+/** Count only in-scope records of unknown region, never known non-matches. */
+function navaidGeography(geography?: NavaidGeography) {
+  if (!geography) return;
+  const { country, region } = geography;
+  const omissionCountry = country ?? region?.isoCountry?.toUpperCase();
+  const omissions = { missingRegionCount: 0, missingCountryCount: 0 };
+  return {
+    omissions,
+    accept(navaid: Navaid) {
+      const code = navaid.isoCountry?.toUpperCase();
+      if (country && code !== country) {
+        if (!code && (!region || navaid.airportRegion === region.code))
+          omissions.missingCountryCount++;
+        return false;
+      }
+      if (!region) return true;
+      if (!navaid.airportRegion && omissionCountry && code === omissionCountry)
+        omissions.missingRegionCount++;
+      return navaid.airportRegion === region.code;
+    },
+  };
 }
 
 function navaidPage(
@@ -959,11 +1023,13 @@ function navaidPage(
   type: string | undefined,
   limit: number,
   offset: number,
+  geography?: NavaidGeography,
   area?: { latitudeDeg: number; longitudeDeg: number; radiusKm: number },
-): AirportNavaidsResult {
+): NavaidPage {
   if (!all) return { navaids: [], totalMatched: 0 };
-  if (!type && !area)
+  if (!type && !area && !geography)
     return { navaids: all.slice(offset, offset + limit), totalMatched: all.length };
+  const filter = navaidGeography(geography);
   const navaids: Navaid[] = [];
   let totalMatched = 0;
   for (const navaid of all) {
@@ -974,10 +1040,11 @@ function navaidPage(
         area.radiusKm
     )
       continue;
+    if (filter && !filter.accept(navaid)) continue;
     const order = totalMatched++;
     if (order >= offset && navaids.length < limit) navaids.push(navaid);
   }
-  return { navaids, totalMatched };
+  return { navaids, totalMatched, ...filter?.omissions };
 }
 
 /**

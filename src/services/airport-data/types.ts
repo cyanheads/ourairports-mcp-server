@@ -107,6 +107,8 @@ export interface Runway {
  * (standalone enroute navaids).
  */
 export interface Navaid {
+  /** Region from an exact airport ident join, when the airport has a known region. */
+  airportRegion?: string;
   associatedAirport?: string;
   dmeChannel?: string;
   dmeElevationFt?: number;
@@ -202,15 +204,17 @@ export interface NearbyAirportsResult {
   totalMatched: number;
 }
 
-/** Nearest navaids within a radius (capped) plus the filtered in-radius total. */
-export interface NearbyNavaidsResult {
-  navaids: NavaidWithDistance[];
-  totalMatched: number;
+/** Filter by the aid's country independently of the associated airport's region. */
+export interface NavaidGeography {
+  country?: string;
+  region?: Region;
 }
 
-/** A page of navaids for an airport or ident plus the type-filtered total. */
-export interface AirportNavaidsResult {
-  navaids: Navaid[];
+/** A filtered navaid page, with omissions scoped to the requested or region's country. */
+export interface NavaidPage<T = Navaid> {
+  missingCountryCount?: number;
+  missingRegionCount?: number;
+  navaids: T[];
   totalMatched: number;
 }
 
@@ -219,9 +223,12 @@ export interface AirportNavaidsResult {
  * scan. `type` selects one type, `closed` included, so `type: 'closed'` needs no
  * `includeClosed`; without `type`, closed airports pass only with it.
  * `scheduledService` is tri-state — omitted means "either".
+ * An elevation bound requires a recorded field elevation, including zero.
  */
 export interface AirportFacets {
   includeClosed: boolean;
+  maxElevationFt?: number;
+  minElevationFt?: number;
   scheduledService?: boolean;
   type?: string;
 }

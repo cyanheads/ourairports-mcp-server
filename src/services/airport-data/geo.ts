@@ -53,6 +53,7 @@ export interface NearestResult {
  * Scan a flat `[lat, lon, lat, lon, …]` coordinate array, keep entries within
  * `radiusKm` that pass `accept(index)` and return a distance-ranked page
  * and the filtered total. Equal distances follow coordinate array order.
+ * `acceptInRadius` can count exclusions after both the cheap filters and distance check.
  */
 export function nearest(
   coords: Float64Array,
@@ -62,6 +63,7 @@ export function nearest(
   limit: number,
   accept: (index: number) => boolean,
   offset = 0,
+  acceptInRadius?: (index: number) => boolean,
 ): NearestResult {
   const page = new RankedPage<DistanceHit>(
     limit,
@@ -75,7 +77,7 @@ export function nearest(
     const lat = coords[i * 2] as number;
     const lon = coords[i * 2 + 1] as number;
     const d = haversineKm(originLat, originLon, lat, lon);
-    if (d <= radiusKm) {
+    if (d <= radiusKm && (!acceptInRadius || acceptInRadius(i))) {
       total++;
       page.offer({ index: i, distanceKm: d });
     }

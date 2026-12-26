@@ -1,7 +1,7 @@
 /**
  * @fileoverview ourairports_search_airports — the 80% entry point. Full-text
  * and faceted search over the bundled airport corpus by name, municipality,
- * country, region, type, or scheduled service. Returns ranked summaries with
+ * country, region, type, field elevation, or scheduled service. Returns ranked summaries with
  * codes and coordinates for chaining into ourairports_get_airport. Closed
  * airports excluded unless include_closed is set or type is closed.
  * @module src/mcp-server/tools/definitions/search-airports.tool
@@ -21,6 +21,7 @@ import {
   renderNotice,
   toAirportSummary,
 } from './_schemas.js';
+import { elevationFilters, fieldElevation } from './field-elevation.js';
 
 const airportPageLimit = pageLimit(100);
 const orList = new Intl.ListFormat('en', { type: 'disjunction' });
@@ -28,7 +29,7 @@ const orList = new Intl.ListFormat('en', { type: 'disjunction' });
 export const searchAirportsTool = tool('ourairports_search_airports', {
   title: 'Search Airports',
   description:
-    'Search the bundled OurAirports corpus by exact airport code, free text (name, municipality, keywords), and/or facets (country, region, type, scheduled service). All query terms must match. Text supports forward prefixes and common abbreviations such as intl. A query that is one exact code leads with its holders and the airports whose municipality contains that word as a whole word; ranking favors IATA matches, then operational and larger airports. Use ourairports_get_airport for full records by code, ourairports_list_countries for valid country and region codes, and ourairports_find_airports for nearest airports. OurAirports is community-edited — not authoritative for flight operations.',
+    'Search the bundled OurAirports corpus by exact airport code, free text (name, municipality, keywords), and/or facets (country, region, type, field elevation, scheduled service). All query terms must match. Text supports forward prefixes, joined and split apostrophe and ʻokina spellings, and common abbreviations such as intl. A query that is one exact code leads with its holders and the airports whose municipality contains that word as a whole word; ranking favors IATA matches, then operational and larger airports. Use ourairports_get_airport for full records by code, ourairports_list_countries for valid country and region codes, and ourairports_find_airports for nearest airports. OurAirports is community-edited — not authoritative for flight operations.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   errors: [
@@ -47,7 +48,7 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
     },
   ],
 
-  input: z.object({
+  input: fieldElevation.safeExtend({
     query: z
       .string()
       .optional()
@@ -132,6 +133,7 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
       ...(input.region && { region: input.region }),
       ...(input.type && { type: input.type }),
       ...(input.scheduled_service !== undefined && { scheduledService: input.scheduled_service }),
+      ...elevationFilters(input),
       includeClosed: input.include_closed,
       limit,
       offset: input.offset,
@@ -146,14 +148,12 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
       ctx.enrich({ nextOffset });
       notices.push('Use nextOffset as offset with the same query to continue.');
     }
-    if (result.noSearchableTerms) {
-      notices.push(
-        `The query "${input.query}" contains no searchable terms — only common words (the, of, and) or punctuation, which the index drops. Provide a distinctive word from the airport name or municipality, or omit query and filter by country/region/type.`,
-      );
-    } else if (result.totalMatched === 0) {
+    if (result.totalMatched === 0) {
       const facets = [
         input.country ? `country=${input.country}` : null,
         input.region ? `region=${input.region}` : null,
+        input.min_elevation_ft !== undefined ? `min_elevation_ft=${input.min_elevation_ft}` : null,
+        input.max_elevation_ft !== undefined ? `max_elevation_ft=${input.max_elevation_ft}` : null,
         input.type ? `type=${input.type}` : null,
         input.scheduled_service !== undefined
           ? `scheduled_service=${input.scheduled_service}`
@@ -161,24 +161,31 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
       ]
         .filter(Boolean)
         .join(', ');
-      // Only remedies that could add rows: the closed opt-in can't widen a typed search.
-      const remedies = orList.format(
-        [
-          input.query ? 'broaden the query' : null,
-          facets ? 'relax facets' : null,
-          input.country || input.region
-            ? 'verify country/region codes with ourairports_list_countries'
-            : null,
-          input.type || input.include_closed
-            ? null
-            : 'set include_closed if you expect a closed field',
-        ].filter((remedy) => remedy !== null),
-      );
-      notices.push(
-        `No airports matched${input.query ? ` "${input.query}"` : ''}${facets ? ` with ${facets}` : ''}.`,
-      );
-      if (remedies) notices.push(`${remedies.charAt(0).toUpperCase()}${remedies.slice(1)}.`);
-      if (input.query) notices.push('If you have an airport code, try ourairports_get_airport.');
+      if (result.noSearchableTerms) {
+        notices.push(
+          `The query "${input.query}" contains no searchable terms — only common words (the, of, and) or punctuation, which the index drops. Provide a distinctive word from the airport name or municipality, or omit query and filter by country/region/type.`,
+        );
+        if (facets) notices.push(`Filters: ${facets}.`);
+      } else {
+        // Only remedies that could add rows: the closed opt-in can't widen a typed search.
+        const remedies = orList.format(
+          [
+            input.query ? 'broaden the query' : null,
+            facets ? 'relax facets' : null,
+            input.country || input.region
+              ? 'verify country/region codes with ourairports_list_countries'
+              : null,
+            input.type || input.include_closed
+              ? null
+              : 'set include_closed if you expect a closed field',
+          ].filter((remedy) => remedy !== null),
+        );
+        notices.push(
+          `No airports matched${input.query ? ` "${input.query}"` : ''}${facets ? ` with ${facets}` : ''}.`,
+        );
+        if (remedies) notices.push(`${remedies.charAt(0).toUpperCase()}${remedies.slice(1)}.`);
+        if (input.query) notices.push('If you have an airport code, try ourairports_get_airport.');
+      }
     } else if (shown === 0) {
       notices.push(
         `Offset ${input.offset} is past the ${result.totalMatched} matching airports. Use a smaller offset to see results.`,

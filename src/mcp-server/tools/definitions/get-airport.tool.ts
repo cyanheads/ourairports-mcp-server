@@ -44,6 +44,7 @@ export const getAirportTool = tool('ourairports_get_airport', {
     },
   ],
 
+  inputAliases: { ident: 'code', airport_code: 'code', airportIdent: 'code' },
   input: z.object({
     code: z
       .string()

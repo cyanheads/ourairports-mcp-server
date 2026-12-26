@@ -8,7 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
 import { describe, expect, it, vi } from 'vitest';
-import { loadFixtureService } from '../fixtures/load.js';
+import { loadExtendedAirportFixture, loadFixtureService } from '../fixtures/load.js';
 
 const svc = await loadFixtureService();
 vi.mock('@/services/airport-data/airport-data-service.js', async (orig) => {
@@ -21,6 +21,7 @@ const { searchAirportsTool } = await import(
 const { searchRunwaysTool } = await import('@/mcp-server/tools/definitions/search-runways.tool.js');
 const { listCountriesTool } = await import('@/mcp-server/tools/definitions/list-countries.tool.js');
 const { findAirportsTool } = await import('@/mcp-server/tools/definitions/find-airports.tool.js');
+const { findNavaidsTool } = await import('@/mcp-server/tools/definitions/find-navaids.tool.js');
 
 describe('advertised facet patterns', () => {
   const shapes = [
@@ -32,7 +33,12 @@ describe('advertised facet patterns', () => {
     },
   ] as const;
 
-  for (const definition of [searchAirportsTool, searchRunwaysTool, listCountriesTool]) {
+  for (const definition of [
+    searchAirportsTool,
+    searchRunwaysTool,
+    listCountriesTool,
+    findNavaidsTool,
+  ]) {
     const { properties } = z.toJSONSchema(definition.input, { io: 'input' });
     for (const { field, valid, invalid } of definition === listCountriesTool
       ? shapes.slice(0, 1)
@@ -294,6 +300,127 @@ toolContractSuite(listCountriesTool, {
       reason: 'unknown_country',
     },
   ],
+});
+
+describe('field elevation across airport and runway search', () => {
+  it('distinguishes the airport elevation from the two runway ends without filters', async () => {
+    const result = await runToolContract(searchRunwaysTool, { region: 'US-WA', limit: 1 });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 4,
+      runways: [
+        {
+          airport: { ident: 'KSEA', elevationFt: 433 },
+          runway: { leElevationFt: 432, heElevationFt: 393 },
+        },
+      ],
+    });
+    expect(JSON.stringify(result.content)).toContain('elevation 433 ft');
+  });
+
+  it('keeps below-sea-level fields and excludes missing elevations only with a bound', async () => {
+    const { service, cleanup } = await loadExtendedAirportFixture([
+      '991101,"LOW","small_airport","Basin Airfield",36,-116,-210,"NA","US","US-CA",,"no",,,,,,,',
+      '991102,"UNK","small_airport","Basin Strip",36,-116,,"NA","US","US-CA",,"no",,,,,,,',
+    ]);
+    try {
+      const base = { query: 'Basin', includeClosed: false, limit: 5 };
+      expect(service.search(base).airports.map((a) => a.ident)).toEqual(['LOW', 'UNK']);
+      for (const range of [{ minElevationFt: -210 }, { maxElevationFt: -210 }]) {
+        expect(service.search({ ...base, ...range }).airports.map((a) => a.ident)).toEqual(['LOW']);
+      }
+      expect(service.search({ ...base, minElevationFt: -209.5 }).totalMatched).toBe(0);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  for (const definition of [searchAirportsTool, searchRunwaysTool]) {
+    it(`${definition.name} filters before counting and paging and keeps exact boundaries`, async () => {
+      const args = {
+        region: ' us-wa ',
+        scheduled_service: true,
+        min_elevation_ft: 433,
+        max_elevation_ft: 433,
+        limit: 1,
+      };
+      const airportSearch = definition === searchAirportsTool;
+      const total = airportSearch ? 1 : 2;
+      const result = await runToolContract(definition, args);
+      expect(result.structuredContent).toMatchObject(
+        airportSearch
+          ? { totalCount: 1, airports: [{ ident: 'KSEA' }] }
+          : {
+              totalCount: 2,
+              nextOffset: 1,
+              runways: [{ airport: { ident: 'KSEA' }, runway: { lengthFt: 11901 } }],
+            },
+      );
+      expect(JSON.stringify(result.content)).toContain('elevation 433 ft');
+      const past = await runToolContract(definition, { ...args, offset: total });
+      expect(past.structuredContent).toMatchObject({
+        totalCount: total,
+        notice: expect.stringContaining('past'),
+      });
+      expect(JSON.stringify(past.content)).toContain('past');
+      const zero = await runToolContract(definition, {
+        region: 'US-WA',
+        type: 'closed',
+        min_elevation_ft: 0,
+        max_elevation_ft: 0,
+        limit: 101,
+      });
+      expect(zero.structuredContent).toMatchObject({
+        totalCount: 1,
+        notice: expect.stringContaining('100'),
+      });
+      expect(JSON.stringify(zero.content)).toContain('elevation 0 ft');
+    });
+
+    it(`${definition.name} distinguishes empty results from invalid bounds`, async () => {
+      const empty = await runToolContract(definition, { region: 'US-WA', max_elevation_ft: -1 });
+      expect(empty.structuredContent).toMatchObject({
+        totalCount: 0,
+        notice: expect.stringContaining('max_elevation_ft=-1'),
+      });
+      expect(JSON.stringify(empty.content)).toContain('max_elevation_ft=-1');
+      const invalid = await runToolContract(definition, {
+        min_elevation_ft: 3,
+        max_elevation_ft: -2,
+      });
+      expect(invalid.structuredContent).toMatchObject({
+        error: {
+          data: { reason: 'invalid_arguments' },
+          message: expect.stringMatching(/min_elevation_ft.*3.*max_elevation_ft.*-2/),
+        },
+      });
+      expect(JSON.stringify(invalid.content)).toMatch(/min_elevation_ft.*3.*max_elevation_ft.*-2/);
+    });
+  }
+
+  it('combines bounds with query and with distance, surface, length ordering and continuation', async () => {
+    const airports = await runToolContract(searchAirportsTool, {
+      query: 'Seattle',
+      max_elevation_ft: 21,
+    });
+    expect(airports.structuredContent).toMatchObject({
+      totalCount: 1,
+      airports: [{ ident: 'KBFI' }],
+    });
+    const page = await runToolContract(searchRunwaysTool, {
+      latitude: 47.53,
+      longitude: -122.3,
+      surface: ['con', 'asp'],
+      sort: 'length_desc',
+      min_elevation_ft: 22,
+      limit: 1,
+      offset: 1,
+    });
+    expect(page.structuredContent).toMatchObject({
+      totalCount: 2,
+      runways: [{ airport: { ident: 'KSEA' }, runway: { lengthFt: 9426 } }],
+    });
+    expect(JSON.stringify(page.content)).toContain('9426');
+  });
 });
 
 describe('pre-change characterization', () => {

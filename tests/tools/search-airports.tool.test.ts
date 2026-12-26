@@ -140,6 +140,28 @@ describe('searchAirportsTool', () => {
     expect(effective.safeParse({ ...result, ...getEnrichment(ctx) }).success).toBe(true);
   });
 
+  it.each(['the', 'ʻ'])(
+    'names the active filters when %j has no searchable terms',
+    async (query) => {
+      const result = await runToolContract(searchAirportsTool, {
+        query,
+        country: 'US',
+        min_elevation_ft: 0,
+        max_elevation_ft: 777,
+        scheduled_service: false,
+      });
+      const filters =
+        'country=US, min_elevation_ft=0, max_elevation_ft=777, scheduled_service=false';
+      expect(result.structuredContent).toMatchObject({
+        airports: [],
+        totalCount: 0,
+        notice: expect.stringContaining(filters),
+      });
+      expect(JSON.stringify(result.content)).toContain(filters);
+      expect(JSON.stringify(result.content)).toContain('no searchable terms');
+    },
+  );
+
   it('excludes closed airports by default', async () => {
     const ctx = createMockContext();
     const result = await searchAirportsTool.handler(
@@ -331,6 +353,7 @@ describe('searchAirportsTool native text and apostrophe variants', () => {
       '990302,CN-0507,small_airport,金鸭子小机场,34,113,100,AS,CN,CN-HA,Pingdingshan,no,,,,,,',
       '990303,CN-0508,heliport,金鸭子直升机场,34,113,100,AS,CN,CN-HA,Pingdingshan,no,,,,,,',
       "990304,KORD,large_airport,Chicago O'Hare International Airport,41,-88,100,NA,US,US-IL,Chicago,yes,,,,,,",
+      '990305,US-4657,closed,Pūko‘o Airport,21,-156,12,OC,US,US-HI,Kaunakakai,no,,,,,,',
     ]);
     searchService = fixture.service;
     cleanup = fixture.cleanup;
@@ -377,8 +400,21 @@ describe('searchAirportsTool native text and apostrophe variants', () => {
     expect(JSON.stringify(past.content)).toContain('Offset 3');
   });
 
+  it('preserves the recorded mark on both surfaces for a joined query', async () => {
+    const result = await runToolContract(searchAirportsTool, {
+      query: 'Pukoo',
+      include_closed: true,
+    });
+    expect(result.structuredContent).toMatchObject({
+      airports: [{ ident: 'US-4657', name: 'Pūko‘o Airport' }],
+      totalCount: 1,
+    });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('Pūko‘o Airport') });
+  });
+
   it.each([
     ["'’ʼ", 'contains no searchable terms'],
+    ['ʻ‘`´', 'contains no searchable terms'],
     ['CN-0506 不存在于此机场', 'No airports matched'],
   ])('explains why %j is empty on both surfaces', async (query, notice) => {
     const result = await runToolContract(searchAirportsTool, { query });

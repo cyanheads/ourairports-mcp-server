@@ -1,6 +1,6 @@
 /**
  * @fileoverview ourairports_search_runways — cross-airport runway search. Filters
- * the bundled runway corpus by airport facets (country / region / type /
+ * the bundled runway corpus by airport facets (country / region / type / field elevation /
  * scheduled service) and runway facets (surface / min length / min width /
  * lighting), joined back to airport summaries. Returns flat { airport, runway }
  * rows, one per matching runway — the counterpart to ourairports_get_airport's
@@ -29,6 +29,7 @@ import {
   toAirportSummary,
   toRunway,
 } from './_schemas.js';
+import { elevationFilters, fieldElevation } from './field-elevation.js';
 
 const runwayPageLimit = pageLimit(100);
 const surfaceFragment = z.string().trim().min(1);
@@ -37,7 +38,7 @@ const orList = new Intl.ListFormat('en', { type: 'disjunction' });
 export const searchRunwaysTool = tool('ourairports_search_runways', {
   title: 'Search Runways',
   description:
-    'Search the bundled OurAirports corpus by airport and runway attributes. Returns one row per matching runway, paired with its airport. Supply latitude and longitude together to filter by radius and rank by distance to each parent airport. Use sort length_desc for the longest qualifying runways first, with unknown lengths last. Surface matches any supplied fragment as a case-insensitive substring of the recorded surface. Lengths describe the full runway surface, including displaced thresholds and overruns. Minimum length and width filters exclude runways missing the corresponding measurement. Closed airports and runways are excluded unless their respective flags are set; type closed selects runways at closed airports without the airport flag. Use nextOffset to continue the same query and ourairports_list_countries to find valid country and region codes. OurAirports is community-edited. Consult official sources for flight operations.',
+    'Search the bundled OurAirports corpus by airport and runway attributes. Returns one row per matching runway, paired with its airport. Elevation bounds use the parent airport field elevation. Supply latitude and longitude together to filter by radius and rank by distance to each parent airport. Use sort length_desc for the longest qualifying runways first, with unknown lengths last. Surface matches any supplied fragment as a case-insensitive substring of the recorded surface. Lengths describe the full runway surface, including displaced thresholds and overruns. Minimum length and width filters exclude runways missing the corresponding measurement. Closed airports and runways are excluded unless their respective flags are set; type closed selects runways at closed airports without the airport flag. Use nextOffset to continue the same query and ourairports_list_countries to find valid country and region codes. OurAirports is community-edited. Consult official sources for flight operations.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   errors: [
@@ -62,7 +63,7 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
     },
   ],
 
-  input: z.object({
+  input: fieldElevation.safeExtend({
     country: CountryCodeSchema,
     region: RegionCodeSchema,
     latitude: z
@@ -232,6 +233,7 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
       ...(input.region && { region: input.region }),
       ...(input.type && { type: input.type }),
       ...(input.scheduled_service !== undefined && { scheduledService: input.scheduled_service }),
+      ...elevationFilters(input),
       ...(input.surface && { surface: input.surface }),
       ...(input.min_length_ft !== undefined && { minLengthFt: input.min_length_ft }),
       ...(input.min_width_ft !== undefined && { minWidthFt: input.min_width_ft }),
@@ -257,6 +259,8 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
       const facets = [
         input.country ? `country=${input.country}` : null,
         input.region ? `region=${input.region}` : null,
+        input.min_elevation_ft !== undefined ? `min_elevation_ft=${input.min_elevation_ft}` : null,
+        input.max_elevation_ft !== undefined ? `max_elevation_ft=${input.max_elevation_ft}` : null,
         input.type ? `type=${input.type}` : null,
         input.scheduled_service !== undefined
           ? `scheduled_service=${input.scheduled_service}`
@@ -277,6 +281,8 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
         input.min_width_ft !== undefined ? 'min_width_ft' : null,
       ].filter((name) => name !== null);
       const dropped = [
+        input.min_elevation_ft !== undefined ? 'min_elevation_ft' : null,
+        input.max_elevation_ft !== undefined ? 'max_elevation_ft' : null,
         input.lighted !== undefined ? 'lighted' : null,
         input.type ? 'type' : null,
         input.scheduled_service !== undefined ? 'scheduled_service' : null,

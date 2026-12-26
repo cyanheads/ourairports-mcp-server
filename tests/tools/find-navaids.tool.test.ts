@@ -1,6 +1,6 @@
 /**
  * @fileoverview Tests for ourairports_find_navaids — the mode contract
- * (coordinate, airport, or ident, exactly one), distance and bearing from the
+ * (coordinate, airport, ident, or geography), distance and bearing from the
  * query point or airport reference point, kHz frequency surfacing with MHz only
  * for VHF-bearing types, the service-volume fields, pre-limit totals and
  * truncation disclosure, the found-but-unserved notice, the shared-code
@@ -107,7 +107,7 @@ describe('findNavaidsTool', () => {
     );
   });
 
-  it('throws mode_conflict when both modes supplied', () => {
+  it('throws mode_conflict when coordinates and an airport are supplied', () => {
     const ctx = ctxWithContract();
     expect(() =>
       findNavaidsTool.handler(
@@ -117,7 +117,7 @@ describe('findNavaidsTool', () => {
     ).toThrow();
   });
 
-  it('throws mode_conflict when neither mode supplied', () => {
+  it('throws mode_conflict when no mode is supplied', () => {
     const ctx = ctxWithContract();
     expect(() => findNavaidsTool.handler(findNavaidsTool.input.parse({}), ctx)).toThrow();
   });
