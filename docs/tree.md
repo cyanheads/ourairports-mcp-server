@@ -1,6 +1,6 @@
 # ourairports-mcp-server - Directory Structure
 
-Generated on: 2026-12-26 12:05:22
+Generated on: 2026-12-28 02:51:50
 
 ```text
 ourairports-mcp-server/
@@ -141,7 +141,6 @@ ourairports-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -158,6 +157,7 @@ ourairports-mcp-server/
 │   │   └── tools/
 │   │       ├── definitions/
 │   │       │   ├── _schemas.ts
+│   │       │   ├── airport-frequency.ts
 │   │       │   ├── field-elevation.ts
 │   │       │   ├── find-airports.tool.ts
 │   │       │   ├── find-navaids.tool.ts
@@ -165,17 +165,24 @@ ourairports-mcp-server/
 │   │       │   ├── index.ts
 │   │       │   ├── list-countries.tool.ts
 │   │       │   ├── search-airports.tool.ts
-│   │       │   └── search-runways.tool.ts
+│   │       │   ├── search-origin.ts
+│   │       │   ├── search-runways.tool.ts
+│   │       │   └── type-filter.ts
 │   │       └── page-limit.ts
 │   ├── services/
 │   │   └── airport-data/
 │   │       ├── airport-data-service.ts
+│   │       ├── airport-facets.ts
 │   │       ├── airport-search-text.ts
+│   │       ├── airport-search.ts
 │   │       ├── csv.ts
 │   │       ├── data-dir.ts
+│   │       ├── decompose.ts
 │   │       ├── facet-codes.ts
 │   │       ├── geo.ts
+│   │       ├── place-suffixes.ts
 │   │       ├── ranked-page.ts
+│   │       ├── runway-surface.ts
 │   │       ├── snapshot.ts
 │   │       └── types.ts
 │   └── index.ts
@@ -197,6 +204,8 @@ ourairports-mcp-server/
 │   │   └── find-navaids-tool.fuzz.test.ts
 │   ├── integration/
 │   │   ├── airport-facets-contract.int.test.ts
+│   │   ├── airport-frequencies-contract.int.test.ts
+│   │   ├── airport-origins-contract.int.test.ts
 │   │   ├── catalogue.int.test.ts
 │   │   └── find-navaids-contract.int.test.ts
 │   ├── prompts/
@@ -210,6 +219,8 @@ ourairports-mcp-server/
 │   │   ├── data-dir.test.ts
 │   │   ├── facet-codes.test.ts
 │   │   ├── query-cost.test.ts
+│   │   ├── runway-measurements.test.ts
+│   │   ├── runway-surface.test.ts
 │   │   └── snapshot.test.ts
 │   ├── smoke/
 │   │   └── definitions.smoke.test.ts
