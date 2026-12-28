@@ -12,6 +12,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getAirportDataService } from '@/services/airport-data/airport-data-service.js';
 import { MAX_RADIUS_KM } from '@/services/airport-data/geo.js';
+import { SURFACE_CLASSES } from '@/services/airport-data/runway-surface.js';
 import { AIRPORT_TYPES } from '@/services/airport-data/types.js';
 import { pageLimit } from '../page-limit.js';
 import {
@@ -30,23 +31,40 @@ import {
   toRunway,
 } from './_schemas.js';
 import { elevationFilters, fieldElevation } from './field-elevation.js';
+import { originFields, originResolutionNote, searchOrigin } from './search-origin.js';
+import { airportTypeRemedy, typeFilter, typeLabel } from './type-filter.js';
 
 const runwayPageLimit = pageLimit(100);
 const surfaceFragment = z.string().trim().min(1);
+const surfaceChoices = [...SURFACE_CLASSES, 'unclassified'] as const;
 const orList = new Intl.ListFormat('en', { type: 'disjunction' });
 
 export const searchRunwaysTool = tool('ourairports_search_runways', {
   title: 'Search Runways',
   description:
-    'Search the bundled OurAirports corpus by airport and runway attributes. Returns one row per matching runway, paired with its airport. Elevation bounds use the parent airport field elevation. Supply latitude and longitude together to filter by radius and rank by distance to each parent airport. Use sort length_desc for the longest qualifying runways first, with unknown lengths last. Surface matches any supplied fragment as a case-insensitive substring of the recorded surface. Lengths describe the full runway surface, including displaced thresholds and overruns. Minimum length and width filters exclude runways missing the corresponding measurement. Closed airports and runways are excluded unless their respective flags are set; type closed selects runways at closed airports without the airport flag. Use nextOffset to continue the same query and ourairports_list_countries to find valid country and region codes. OurAirports is community-edited. Consult official sources for flight operations.',
+    'Search the bundled OurAirports corpus by airport and runway attributes. Returns one row per matching runway and counts distinct airports before paging. Elevation bounds use the parent airport field elevation. Supply latitude and longitude together or airport_code to filter by radius and rank by distance to each parent airport. The code only sets the search point. Use sort length_desc for the longest qualifying runways first, with unknown lengths last. Use surface for case-insensitive substrings, surface_class for whole words and abbreviations, or both to narrow the search. Lengths describe the full runway surface, including displaced thresholds and overruns. Minimum length and width filters exclude runways missing the corresponding measurement. Closed airports and runways are excluded unless their respective flags are set; type closed selects runways at closed airports without the airport flag. Use nextOffset to continue the same query and ourairports_list_countries to find valid country and region codes. OurAirports is community-edited. Consult official sources for flight operations.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   errors: [
     {
       reason: 'incomplete_coordinates',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Only one coordinate is supplied, or a radius is supplied without both coordinates.',
-      recovery: 'Supply both latitude and longitude, or omit both coordinates and radius_km.',
+      when: 'Only one coordinate is supplied, or radius_km has no search point.',
+      recovery:
+        'Supply both latitude and longitude, use airport_code instead, or omit the origin and radius_km.',
+    },
+    {
+      reason: 'mode_conflict',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'An airport_code was combined with coordinates.',
+      recovery: 'Supply airport_code alone or both latitude and longitude.',
+    },
+    {
+      reason: 'unknown_code',
+      code: JsonRpcErrorCode.NotFound,
+      when: 'No airport matched airport_code in any identifier space.',
+      recovery:
+        'Try ourairports_search_airports with a partial name or municipality to discover the correct code.',
     },
     {
       reason: 'unknown_country',
@@ -63,35 +81,22 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
     },
   ],
 
+  inputAliases: { airportIdent: 'airport_code' },
   input: fieldElevation.safeExtend({
     country: CountryCodeSchema,
     region: RegionCodeSchema,
-    latitude: z
-      .number()
-      .min(-90)
-      .max(90)
-      .optional()
-      .describe('Query point latitude in decimal degrees (WGS84). Supply with longitude.'),
-    longitude: z
-      .number()
-      .min(-180)
-      .max(180)
-      .optional()
-      .describe('Query point longitude in decimal degrees (WGS84). Supply with latitude.'),
+    ...originFields,
     radius_km: z
       .number()
       .min(1)
       .max(MAX_RADIUS_KM)
       .optional()
       .describe(
-        'Search radius in kilometers (1–20,016). Defaults to 100 when coordinates are supplied.',
+        `Search radius in kilometers (1–${MAX_RADIUS_KM}). Defaults to 100 with airport_code or coordinates. Omit without an origin.`,
       ),
-    type: z
-      .enum(AIRPORT_TYPES)
-      .optional()
-      .describe(
-        'Restrict to runways at airports of one type: large_airport, medium_airport, small_airport, heliport, seaplane_base, balloonport, or closed. closed returns runways at closed airports without include_closed_airports.',
-      ),
+    type: typeFilter(AIRPORT_TYPES).describe(
+      'One airport type or a nonempty list. Match any selected type. When supplied, only a selection containing closed includes closed airports, regardless of include_closed_airports.',
+    ),
     scheduled_service: z
       .boolean()
       .optional()
@@ -121,6 +126,9 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
       .describe(
         'One fragment or a non-empty array of fragments. A runway qualifies when any fragment matches a case-insensitive substring of its recorded surface. For example, ["asp", "con", "pem"] matches records such as ASP, ASPH, CON, or PEM.',
       ),
+    surface_class: typeFilter(surfaceChoices).describe(
+      'One category or a nonempty list. Match any selected category using whole words and codes (e.g. grass includes TURF, PEM counts as asphalt and concrete). Use unclassified for missing or unrecognized surfaces. When both surface and surface_class are set, both must match.',
+    ),
     lighted: z
       .boolean()
       .optional()
@@ -141,7 +149,7 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
       .literal('length_desc')
       .optional()
       .describe(
-        'Order by recorded full-surface length descending. Ties retain the default order: nearest airport first with coordinates, dataset order otherwise. Unknown lengths come last.',
+        'Order by recorded full-surface length descending. Ties retain the default order: nearest airport first with a search point, dataset order otherwise. Unknown lengths come last.',
       ),
     limit: runwayPageLimit.schema,
     offset: z
@@ -173,7 +181,7 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
               .number()
               .nullable()
               .describe(
-                'Initial bearing to the parent airport in degrees true, or null without a query point.',
+                'Initial bearing to the parent airport in degrees true, or null without a query point. At identical coordinates, 0° is a placeholder.',
               ),
           })
           .describe('A runway paired with its airport (one row per matching runway).'),
@@ -184,7 +192,11 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
   }),
 
   enrichment: {
+    resolutionNote: originResolutionNote,
     totalCount: z.number().describe('Total matching runways before offset and limit.'),
+    airportCount: z
+      .number()
+      .describe('Distinct airports with at least one matching runway before offset and limit.'),
     truncated: z
       .boolean()
       .optional()
@@ -210,24 +222,36 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
   },
 
   enrichmentTrailer: {
+    airportCount: { label: 'Distinct airports' },
+    resolutionNote: { label: 'Resolution' },
     notice: { render: renderNotice },
   },
 
   handler(input, ctx) {
-    const { latitude, longitude, radius_km, offset } = input;
-    const spatial =
-      latitude !== undefined && longitude !== undefined
-        ? { latitude, longitude, radiusKm: radius_km ?? 100 }
-        : undefined;
-    if (!spatial && (latitude !== undefined || longitude !== undefined || radius_km !== undefined))
-      throw ctx.fail('incomplete_coordinates');
-
+    const { radius_km, offset } = input;
     const svc = getAirportDataService();
+    const origin = searchOrigin(svc, input);
+    if (origin.kind === 'unknown') {
+      throw ctx.fail('unknown_code', `No airport found for airport_code "${origin.code}".`, {
+        code: origin.code,
+      });
+    }
+    if (origin.kind === 'mixed') throw ctx.fail('mode_conflict');
+    if (origin.kind === 'partial' || (origin.kind === 'none' && radius_km !== undefined))
+      throw ctx.fail('incomplete_coordinates');
+    if (origin.kind === 'point' && origin.resolutionNote)
+      ctx.enrich({ resolutionNote: origin.resolutionNote });
+    const spatial =
+      origin.kind === 'point'
+        ? { latitude: origin.latitude, longitude: origin.longitude, radiusKm: radius_km ?? 100 }
+        : undefined;
     if (input.country && !svc.country(input.country))
       throw ctx.fail('unknown_country', `Unknown country code "${input.country}".`);
     if (input.region && !svc.region(input.region))
       throw ctx.fail('unknown_region', `Unknown region code "${input.region}".`);
     const { limit, notice: clampNotice } = runwayPageLimit.resolve(input.limit, ctx);
+    const surfaceClass =
+      typeof input.surface_class === 'string' ? [input.surface_class] : input.surface_class;
     const result = svc.searchRunways({
       ...(input.country && { country: input.country }),
       ...(input.region && { region: input.region }),
@@ -235,6 +259,7 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
       ...(input.scheduled_service !== undefined && { scheduledService: input.scheduled_service }),
       ...elevationFilters(input),
       ...(input.surface && { surface: input.surface }),
+      ...(surfaceClass && { surfaceClass }),
       ...(input.min_length_ft !== undefined && { minLengthFt: input.min_length_ft }),
       ...(input.min_width_ft !== undefined && { minWidthFt: input.min_width_ft }),
       ...(input.lighted !== undefined && { lighted: input.lighted }),
@@ -247,6 +272,7 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
     });
 
     ctx.enrich.total(result.totalMatched);
+    ctx.enrich({ airportCount: result.airportCount });
     const notices = clampNotice ? [clampNotice] : [];
     const shown = result.matches.length;
     const nextOffset = offset + shown;
@@ -261,13 +287,14 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
         input.region ? `region=${input.region}` : null,
         input.min_elevation_ft !== undefined ? `min_elevation_ft=${input.min_elevation_ft}` : null,
         input.max_elevation_ft !== undefined ? `max_elevation_ft=${input.max_elevation_ft}` : null,
-        input.type ? `type=${input.type}` : null,
+        input.type ? `type=${typeLabel(input.type)}` : null,
         input.scheduled_service !== undefined
           ? `scheduled_service=${input.scheduled_service}`
           : null,
         input.min_length_ft !== undefined ? `min_length_ft=${input.min_length_ft}` : null,
         input.min_width_ft !== undefined ? `min_width_ft=${input.min_width_ft}` : null,
         surfaces ? `surface=${surfaces.join(' or ')}` : null,
+        surfaceClass ? `surface_class=${surfaceClass.join(' or ')}` : null,
         input.lighted !== undefined ? `lighted=${input.lighted}` : null,
         spatial
           ? `within ${spatial.radiusKm} km of ${spatial.latitude}, ${spatial.longitude}`
@@ -276,15 +303,21 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
         .filter(Boolean)
         .join(', ');
       // Only remedies that could add rows: a typed search already decides closed airports.
+      const remedy = airportTypeRemedy(input.type);
+      const canShorten = surfaces?.some((fragment) => [...fragment].length > 1);
       const minimums = [
-        input.min_length_ft !== undefined ? 'min_length_ft' : null,
-        input.min_width_ft !== undefined ? 'min_width_ft' : null,
+        input.min_length_ft ? 'min_length_ft' : null,
+        input.min_width_ft ? 'min_width_ft' : null,
       ].filter((name) => name !== null);
       const dropped = [
+        surfaces && !canShorten ? 'surface' : null,
+        surfaceClass && surfaceClass.length < surfaceChoices.length ? 'surface_class' : null,
+        input.min_length_ft === 0 ? 'min_length_ft' : null,
+        input.min_width_ft === 0 ? 'min_width_ft' : null,
         input.min_elevation_ft !== undefined ? 'min_elevation_ft' : null,
         input.max_elevation_ft !== undefined ? 'max_elevation_ft' : null,
         input.lighted !== undefined ? 'lighted' : null,
-        input.type ? 'type' : null,
+        remedy === 'drop' ? 'type' : null,
         input.scheduled_service !== undefined ? 'scheduled_service' : null,
       ].filter((name) => name !== null);
       const closed = [
@@ -293,7 +326,8 @@ export const searchRunwaysTool = tool('ourairports_search_runways', {
       ].filter((kind) => kind !== null);
       const remedies = orList.format(
         [
-          surfaces ? 'shortening surface fragments' : null,
+          canShorten ? 'shortening surface fragments' : null,
+          remedy === 'add-closed' ? 'adding closed to type' : null,
           minimums.length > 0 ? `lowering ${orList.format(minimums)}` : null,
           dropped.length > 0 ? `dropping ${orList.format(dropped)}` : null,
           spatial && spatial.radiusKm < MAX_RADIUS_KM

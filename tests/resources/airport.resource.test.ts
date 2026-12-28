@@ -94,6 +94,17 @@ describe('airportResource runway thresholds and resolution note', () => {
     expect((await read('KSEA')).resolutionNote).toBe('Resolved via ident.');
   });
 
+  it('carries the same mixed surface and both tags as airport detail', async () => {
+    const code = 'CA-1094';
+    const resource = await read(code);
+    expect(resource.runways).toMatchObject([
+      { surface: 'GRASS&amp;GRAVEL', surfaceClasses: ['gravel', 'grass'] },
+    ]);
+    const detail = await runToolContract(getAirportTool, { code });
+    expect(detail.structuredContent).toMatchObject({ runways: resource.runways });
+    expect(JSON.stringify(detail.content)).toContain('surface classes: gravel, grass');
+  });
+
   it('carries the snapshot dataAsOf, the same value ourairports_get_airport returns', async () => {
     const record = await read('KSEA');
     expect(record.dataAsOf).toBe('2026-11-25T02:53:49.000Z');

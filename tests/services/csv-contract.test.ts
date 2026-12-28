@@ -38,6 +38,7 @@ it('loads reordered headers and sparse measurements while skipping a row with a 
       airportRef: 3577,
       airportIdent: 'KSEA',
       leIdent: '16L',
+      surfaceClasses: [],
       lighted: false,
       closed: false,
     },

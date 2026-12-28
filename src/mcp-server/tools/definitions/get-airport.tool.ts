@@ -9,36 +9,37 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getAirportDataService } from '@/services/airport-data/airport-data-service.js';
+import { referencePointDistance } from '@/services/airport-data/geo.js';
 import {
   AirportDetailSchema,
   buildResolutionNote,
   DataAsOfSchema,
   escapeMarkdown,
   FrequencySchema,
-  numOrDash,
   RunwaySchema,
   renderAirportLines,
   renderAirportLink,
+  renderRecordedText,
   renderRunwayEnds,
   renderRunwayName,
   renderRunwaySpec,
-  textOrDash,
   toAirportDetail,
   toFrequency,
   toRunway,
 } from './_schemas.js';
+import { renderFrequency } from './airport-frequency.js';
 
 export const getAirportTool = tool('ourairports_get_airport', {
   title: 'Get Airport',
   description:
-    "Fetch the full record for one airport resolved by ANY code — IATA (SEA), ICAO (KSEA), GPS, national/local, or the OurAirports ident — with its runways and radio frequencies inline. The single `code` param is resolved case-insensitively across all five identifier spaces (priority: ident, then ICAO, IATA, GPS, local). The response always echoes the airport's complete code set and a resolutionNote naming which space matched; when other airports carry the same code, the note names each one (ident, country, code space) and why this airport won, so a wrong resolution is self-correcting — pass the other airport's ident to fetch it. Absent codes are reported as null, never an error. Runway lengths are the full runway surface (displaced thresholds and overruns included), not usable takeoff or landing distance. Closed airports always resolve. OurAirports is community-edited — not authoritative for flight operations.",
+    "Fetch one airport by code with runways and radio frequencies. Supply distance_from for great-circle distance and true initial bearing from another airport's reference point to this one. This measures between reference points, not along a flown route. Both codes resolve case-insensitively in priority order (ident, ICAO, IATA, GPS, local), even for closed airports. Each resolution note names other holders and explains why this airport won. To choose another holder, pass its ident. Missing codes are null. Runway lengths cover the full surface including displaced thresholds and overruns. They do not specify usable takeoff or landing distance. OurAirports is community-edited — not authoritative for flight operations.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   errors: [
     {
       reason: 'unknown_code',
       code: JsonRpcErrorCode.NotFound,
-      when: 'No airport matched the supplied code in any identifier space (IATA/ICAO/GPS/local/ident).',
+      when: 'No airport matched code or distance_from in any identifier space.',
       recovery:
         'Try ourairports_search_airports with a partial name or municipality to discover the correct code.',
     },
@@ -53,6 +54,14 @@ export const getAirportTool = tool('ourairports_get_airport', {
       .describe(
         'Any airport code: IATA (SEA), ICAO (KSEA), GPS code, national/local code, or the OurAirports ident. Case-insensitive; surrounding whitespace is ignored.',
       ),
+    distance_from: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe(
+        'Origin airport code in any of the same five code spaces, e.g. SEA for distance to NRT.',
+      ),
     include: z
       .array(z.enum(['runways', 'frequencies']))
       .default(['runways', 'frequencies'])
@@ -63,6 +72,27 @@ export const getAirportTool = tool('ourairports_get_airport', {
 
   output: z.object({
     airport: AirportDetailSchema,
+    distanceFrom: z
+      .object({
+        ident: z.string().describe('Resolved origin airport ident.'),
+        name: z.string().describe('Origin airport name.'),
+        resolutionNote: z
+          .string()
+          .describe('How distance_from resolved, including other code holders.'),
+        distanceKm: z
+          .number()
+          .describe('Great-circle distance between airport reference points, rounded to 0.01 km.'),
+        bearingDeg: z
+          .number()
+          .nullable()
+          .describe(
+            'Initial bearing from the origin in degrees true, rounded to 0.1°. Null at a polar origin or for coincident or antipodal points.',
+          ),
+      })
+      .nullable()
+      .describe(
+        'Origin and measurements to the returned airport. Null when distance_from is omitted.',
+      ),
     resolvedVia: z
       .string()
       .describe(
@@ -104,6 +134,25 @@ export const getAirportTool = tool('ourairports_get_airport', {
     }
 
     const { airport, resolvedVia } = resolution;
+    let distanceFrom = null;
+    if (input.distance_from !== undefined) {
+      const origin = svc.resolveByCode(input.distance_from);
+      if (!origin) {
+        throw ctx.fail(
+          'unknown_code',
+          `No airport found for distance_from "${input.distance_from}".`,
+          {
+            distance_from: input.distance_from,
+          },
+        );
+      }
+      distanceFrom = {
+        ident: origin.airport.ident,
+        name: origin.airport.name,
+        resolutionNote: buildResolutionNote(input.distance_from, origin),
+        ...referencePointDistance(origin.airport, airport),
+      };
+    }
     const wantRunways = input.include.includes('runways');
     const wantFrequencies = input.include.includes('frequencies');
 
@@ -120,6 +169,7 @@ export const getAirportTool = tool('ourairports_get_airport', {
     ctx.enrich({ dataAsOf: svc.dataAsOf });
     return {
       airport: toAirportDetail(airport, country?.name, region?.name),
+      distanceFrom,
       resolvedVia,
       resolutionNote,
       included,
@@ -137,6 +187,17 @@ export const getAirportTool = tool('ourairports_get_airport', {
     ];
     lines.push(`**Resolved via:** ${escapeMarkdown(result.resolvedVia)}`);
     lines.push(`**Resolution:** ${escapeMarkdown(result.resolutionNote)}`);
+    if (result.distanceFrom) {
+      const origin = result.distanceFrom;
+      const bearing =
+        origin.bearingDeg === null
+          ? 'bearing undefined'
+          : `initial bearing ${origin.bearingDeg}° true`;
+      lines.push(
+        `**Distance from:** ${renderRecordedText(origin.name)} (${renderRecordedText(origin.ident)}) — ${origin.distanceKm} km, ${bearing}`,
+      );
+      lines.push(`**Origin resolution:** ${renderRecordedText(origin.resolutionNote)}`);
+    }
     lines.push(`**Included:** ${result.included.length > 0 ? result.included.join(', ') : 'none'}`);
 
     // The item loops never gate on `included` — format-parity walks a synthetic
@@ -167,11 +228,7 @@ export const getAirportTool = tool('ourairports_get_airport', {
           : '_Not requested — add "frequencies" to `include` to fetch._',
       );
     }
-    for (const f of result.frequencies) {
-      lines.push(
-        `- **${escapeMarkdown(f.type)}** (id ${f.id}) — ${numOrDash(f.frequencyMhz)} MHz — ${textOrDash(f.description)}`,
-      );
-    }
+    for (const f of result.frequencies) lines.push(renderFrequency(f));
 
     return [{ type: 'text', text: lines.join('\n') }];
   },

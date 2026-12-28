@@ -36,6 +36,26 @@ export function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: numbe
   return (θ / DEG_TO_RAD + 360) % 360;
 }
 
+/** Reference-point measurements. Test direction on the coordinates before rounding short distances. */
+export function referencePointDistance(
+  from: { latitudeDeg: number; longitudeDeg: number },
+  to: { latitudeDeg: number; longitudeDeg: number },
+) {
+  const { latitudeDeg: lat, longitudeDeg: lon } = from;
+  const { latitudeDeg, longitudeDeg } = to;
+  const delta = Math.abs(longitudeDeg - lon);
+  const atPole = Math.abs(lat) === 90;
+  const coincident = lat === latitudeDeg && (delta === 0 || delta === 360);
+  const antipodal = lat === -latitudeDeg && delta === 180;
+  return {
+    distanceKm: Math.round(haversineKm(lat, lon, latitudeDeg, longitudeDeg) * 100) / 100,
+    bearingDeg:
+      coincident || antipodal || atPole
+        ? null
+        : Math.round(bearingDeg(lat, lon, latitudeDeg, longitudeDeg) * 10) / 10,
+  };
+}
+
 /** A scan candidate: an entity index paired with its computed distance. */
 export interface DistanceHit {
   distanceKm: number;

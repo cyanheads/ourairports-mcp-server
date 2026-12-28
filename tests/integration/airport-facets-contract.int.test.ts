@@ -22,6 +22,216 @@ const { searchRunwaysTool } = await import('@/mcp-server/tools/definitions/searc
 const { listCountriesTool } = await import('@/mcp-server/tools/definitions/list-countries.tool.js');
 const { findAirportsTool } = await import('@/mcp-server/tools/definitions/find-airports.tool.js');
 const { findNavaidsTool } = await import('@/mcp-server/tools/definitions/find-navaids.tool.js');
+const { getAirportTool } = await import('@/mcp-server/tools/definitions/get-airport.tool.js');
+
+const seattle = { latitude: 47.45, longitude: -122.31 };
+
+describe('empty form fields at the tool boundary', () => {
+  for (const [definition, args, keys] of [
+    [searchAirportsTool, { country: 'US' }, ['type']],
+    [searchRunwaysTool, { country: 'US' }, ['type', 'surface', 'sort']],
+    [findAirportsTool, seattle, ['type']],
+    [findNavaidsTool, { country: 'US' }, ['type', 'ident', 'airport_code']],
+    [listCountriesTool, { country: 'US' }, ['continent']],
+  ] as const) {
+    it(`${definition.name} treats empty optional strings as absent but rejects whitespace`, async () => {
+      const reference = await runToolContract(definition, args);
+      expect(reference.isError).toBeFalsy();
+      expect(reference.structuredContent).toMatchObject({ totalCount: expect.any(Number) });
+      for (const key of keys) {
+        const empty = await runToolContract(definition, { ...args, [key]: '' });
+        expect(empty.structuredContent).toEqual(reference.structuredContent);
+        expect(empty.content).toEqual(reference.content);
+        const whitespace = await runToolContract(definition, { ...args, [key]: ' ' });
+        expect(whitespace.structuredContent).toMatchObject({ error: { code: -32602 } });
+        expect(JSON.stringify(whitespace.content)).toContain(key);
+      }
+      const blanks = Object.fromEntries(keys.map((key) => [key, '']));
+      const combined = await runToolContract(definition, { ...args, ...blanks });
+      expect(combined.structuredContent).toEqual(reference.structuredContent);
+      expect(combined.content).toEqual(reference.content);
+    });
+  }
+
+  it('still requires an anchor, a detail code and nonblank list members', async () => {
+    const missing = await runToolContract(findNavaidsTool, { ident: '', airport_code: '' });
+    expect(missing.structuredContent).toMatchObject({
+      error: { data: { reason: 'mode_conflict' } },
+    });
+    for (const call of [
+      runToolContract(getAirportTool, { code: '' }),
+      runToolContract(searchRunwaysTool, { surface: ['grass', ''] }),
+    ]) {
+      expect((await call).structuredContent).toMatchObject({ error: { code: -32602 } });
+    }
+  });
+});
+
+// Exercise the wire parser with valid and intentionally malformed arguments.
+function wireCall(tool: Parameters<typeof runToolContract>[0], input: Record<string, unknown>) {
+  return runToolContract(tool, input);
+}
+
+describe('one or several types', () => {
+  for (const [tool, args, count] of [
+    [searchAirportsTool, { region: 'US-WA', include_closed: false }, 2],
+    [findAirportsTool, { ...seattle, include_closed: false }, 2],
+    [searchRunwaysTool, { region: 'US-WA', include_closed_airports: false }, 3],
+  ] as const) {
+    it(`${tool.name} selects closed and large airports before paging`, async () => {
+      const input = { ...args, limit: 1, type: ['large_airport', 'closed', 'closed'] };
+      const first = await wireCall(tool, input);
+      expect(first.structuredContent).toMatchObject({ totalCount: count, nextOffset: 1 });
+      expect(JSON.stringify(first.content)).toContain('KSEA');
+      const last = await wireCall(tool, { ...input, offset: count - 1 });
+      expect(last.structuredContent).toMatchObject({ totalCount: count });
+      expect(JSON.stringify(last.content)).toContain('CLOSEDX');
+      const past = await wireCall(tool, { ...input, offset: count });
+      expect(past.structuredContent).toMatchObject({ totalCount: count });
+      expect(JSON.stringify(past.content)).toContain('past');
+    });
+  }
+
+  it('counts navaids once across selected types and reports the selection on exclusions', async () => {
+    const type = ['VOR-DME', 'VORTAC', 'VORTAC', 'VOR'];
+    const result = await wireCall(findNavaidsTool, { type, region: 'US-WA', limit: 1 });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 2,
+      nextOffset: 1,
+      navaids: [{ ident: 'SEA' }],
+      notice: expect.stringMatching(/Excluded 1 .*VOR-DME.*VORTAC.*VOR/),
+    });
+    expect(JSON.stringify(result.content)).toMatch(/VOR-DME.*VORTAC.*VOR/);
+    for (const [input, count] of [
+      [{ ident: 'BIK' }, 1],
+      [{ airport_code: 'KJFK' }, 1],
+      [seattle, 2],
+    ] as const) {
+      const selected = await wireCall(findNavaidsTool, { ...input, type });
+      expect(selected.structuredContent).toMatchObject({ totalCount: count });
+      expect(JSON.stringify(selected.content)).toContain('VOR-DME');
+    }
+  });
+
+  for (const [tool, args, types] of [
+    [searchAirportsTool, { country: 'PN' }, ['heliport', 'closed']],
+    [searchRunwaysTool, { country: 'PN' }, ['heliport', 'closed']],
+    [findAirportsTool, { latitude: 0, longitude: 0 }, ['heliport', 'closed']],
+    [findNavaidsTool, { country: 'PN' }, ['VOR-DME', 'NDB']],
+  ] as const) {
+    it(`${tool.name} names all selected types on a miss and rejects invalid selections`, async () => {
+      const result = await wireCall(tool, { ...args, type: types });
+      expect(result.structuredContent).toMatchObject({ totalCount: 0 });
+      for (const type of types) {
+        expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining(type) });
+        expect(JSON.stringify(result.content)).toContain(type);
+      }
+      for (const type of [[], [types[0], ''], [types[0], 'other'], 'other']) {
+        const rejected = await wireCall(tool, { ...args, type });
+        expect(rejected.structuredContent).toMatchObject({ error: { code: -32602 } });
+        expect(JSON.stringify(rejected.content)).toContain('type');
+        if (type.includes('other')) expect(JSON.stringify(rejected.content)).toContain(types[0]);
+      }
+    });
+  }
+});
+
+describe('empty results suggest only filters that can widen the search', () => {
+  const open = [
+    'large_airport',
+    'medium_airport',
+    'small_airport',
+    'heliport',
+    'seaplane_base',
+    'balloonport',
+  ];
+  const classes = [
+    'asphalt',
+    'concrete',
+    'gravel',
+    'grass',
+    'dirt',
+    'water',
+    'snow_ice',
+    'unclassified',
+  ];
+
+  for (const [tool, args] of [
+    [searchAirportsTool, { query: 'CLOSEDX' }],
+    [findAirportsTool, { airport_code: 'CLOSEDX', radius_km: 1 }],
+    [searchRunwaysTool, { airport_code: 'CLOSEDX', radius_km: 1 }],
+  ] as const) {
+    it(`${tool.name} widens all open types by adding closed`, async () => {
+      const miss = await wireCall(tool, { ...args, type: [...open, 'heliport'] });
+      expect(miss.structuredContent).toMatchObject({ totalCount: 0 });
+      for (const surface of [miss.structuredContent, miss.content]) {
+        expect(JSON.stringify(surface)).toMatch(/add(?:ing)? closed to type/i);
+        expect(JSON.stringify(surface)).not.toMatch(/drop(?:ping)? (?:the )?type/i);
+      }
+      const hit = await wireCall(tool, { ...args, type: [...open, 'closed'] });
+      expect(hit.structuredContent).toMatchObject({ totalCount: 1 });
+      expect(JSON.stringify(hit.content)).toContain('CLOSEDX');
+    });
+  }
+
+  for (const [tool, args] of [
+    [searchAirportsTool, { query: 'zzznotaplace' }],
+    [findAirportsTool, { latitude: 0, longitude: 0 }],
+    [searchRunwaysTool, { country: 'PN', surface_class: classes, include_closed_runways: true }],
+  ] as const) {
+    it(`${tool.name} echoes an exhaustive selection without suggesting its removal`, async () => {
+      const result = await wireCall(tool, { ...args, type: [...open, 'closed'] });
+      expect(result.structuredContent).toMatchObject({ totalCount: 0 });
+      for (const surface of [result.structuredContent, result.content]) {
+        expect(JSON.stringify(surface)).toContain('balloonport or closed');
+        expect(JSON.stringify(surface)).not.toMatch(/drop|relax facets|adding closed/i);
+      }
+    });
+  }
+
+  it('drops zero minimums and single characters, preserving useful partial alternatives', async () => {
+    const result = await wireCall(searchRunwaysTool, {
+      country: 'PN',
+      surface_class: classes,
+      surface: ['g', 'x'],
+      min_length_ft: 0,
+      min_width_ft: 0,
+    });
+    const partial = await wireCall(searchRunwaysTool, {
+      country: 'PN',
+      surface_class: classes.slice(1),
+      surface: ['g', 'xyz'],
+      min_length_ft: 2,
+      min_width_ft: 0,
+    });
+    for (const surface of [result.structuredContent, result.content]) {
+      expect(JSON.stringify(surface)).toMatch(/dropping surface, min_length_ft, or min_width_ft/);
+      expect(JSON.stringify(surface)).not.toMatch(/lowering|shortening/);
+    }
+    for (const surface of [partial.structuredContent, partial.content]) {
+      expect(JSON.stringify(surface)).toMatch(
+        /shortening surface fragments, lowering min_length_ft, dropping surface_class or min_width_ft/,
+      );
+    }
+  });
+
+  for (const args of [
+    { ident: 'unknownzz' },
+    { name: 'unknownzz' },
+    { latitude: 0, longitude: 0 },
+  ]) {
+    it(`distinguishes full and partial navaid types for ${JSON.stringify(args)}`, async () => {
+      const type = ['NDB', 'VOR', 'VOR-DME', 'VORTAC', 'TACAN', 'DME', 'NDB-DME'];
+      const full = await wireCall(findNavaidsTool, { ...args, type });
+      const partial = await wireCall(findNavaidsTool, { ...args, type: type.slice(1) });
+      for (const key of ['structuredContent', 'content'] as const) {
+        expect(JSON.stringify(full[key])).toContain('NDB-DME');
+        expect(JSON.stringify(full[key])).not.toMatch(/drop the type|remove filters/i);
+        expect(JSON.stringify(partial[key])).toMatch(/drop the type|remove filters/i);
+      }
+    });
+  }
+});
 
 describe('advertised facet patterns', () => {
   const shapes = [

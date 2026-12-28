@@ -27,6 +27,121 @@ const { searchRunwaysTool } = await import('@/mcp-server/tools/definitions/searc
 const createMockContext = () => createBaseContext({ errors: searchRunwaysTool.errors });
 
 describe('searchRunwaysTool', () => {
+  it('counts distinct airports before paging with an airport origin and type and class lists', async () => {
+    for (const offset of [0, 1, 2, 3, 100]) {
+      const result = await runToolContract(searchRunwaysTool, {
+        airport_code: 'KSEA',
+        radius_km: 20,
+        type: ['large_airport', 'medium_airport'],
+        surface_class: ['concrete', 'asphalt', 'concrete'],
+        surface: ['on', 'sp'],
+        min_length_ft: 9426,
+        min_width_ft: 150,
+        min_elevation_ft: 21,
+        scheduled_service: true,
+        lighted: true,
+        sort: 'length_desc',
+        limit: 1,
+        offset,
+      });
+      const ids = [244323, 700100, 244324];
+      expect(result.structuredContent).toMatchObject({
+        airportCount: 2,
+        totalCount: 3,
+        runways: ids.slice(offset, offset + 1).map((id) => ({ runway: { id } })),
+      });
+      const text = JSON.stringify(result.content);
+      expect(text).toContain('**Distinct airports:** 2');
+      if (offset < 2) expect(result.structuredContent).toHaveProperty('nextOffset', offset + 1);
+      else expect(result.structuredContent).not.toHaveProperty('nextOffset');
+      if (offset >= 3) expect(text).toContain('Use a smaller offset');
+    }
+  });
+
+  it('matches a class without a literal fragment and keeps closed runway opt-in independent', async () => {
+    for (const include_closed_runways of [true, false]) {
+      const result = await runToolContract(searchRunwaysTool, {
+        region: 'US-NY',
+        type: ['large_airport', 'closed'],
+        surface_class: 'asphalt',
+        include_closed_runways,
+      });
+      expect(result.structuredContent).toMatchObject({
+        airportCount: 1,
+        totalCount: include_closed_runways ? 2 : 1,
+      });
+      expect(JSON.stringify(result.content)).toContain('surface classes: asphalt');
+    }
+  });
+
+  it('discloses both filters on an empty intersection, with class recovery and both zero counts', async () => {
+    const result = await runToolContract(searchRunwaysTool, {
+      surface_class: ['grass', 'grass', 'gravel'],
+      surface: 'con',
+      limit: 101,
+    });
+    expect(result.structuredContent).toMatchObject({
+      airportCount: 0,
+      totalCount: 0,
+      runways: [],
+      notice: expect.stringContaining('surface=con, surface_class=grass or gravel.'),
+    });
+    const text = JSON.stringify(result.content);
+    expect(text).toContain('clamped to 100');
+    expect(text).toContain('dropping surface_class');
+    expect(text).toContain('**Distinct airports:** 0');
+  });
+
+  it('treats a blank optional class as absent and rejects whitespace or invalid selections', async () => {
+    const wire = (surface_class: unknown) => {
+      const definition: Parameters<typeof runToolContract>[0] = searchRunwaysTool;
+      return runToolContract(definition, { surface_class, limit: 1 });
+    };
+    const reference = await runToolContract(searchRunwaysTool, { limit: 1 });
+    const blank = await wire('');
+    expect(blank.structuredContent).toEqual(reference.structuredContent);
+    expect(blank.content).toEqual(reference.content);
+    for (const value of [
+      [],
+      ['grass', ''],
+      ['asphalt', 'invalid'],
+      [' '],
+      ['UNK'],
+      'invalid',
+      ' ',
+    ]) {
+      const result = await wire(value);
+      expect(result.structuredContent).toMatchObject({ error: { code: -32602 } });
+      expect(JSON.stringify(result.content)).toContain('surface_class');
+    }
+  });
+
+  it('keeps length ranking and independent closure flags around an airport', async () => {
+    const query = { airport_code: 'KBFI', sort: 'length_desc', min_length_ft: 5000 } as const;
+    const ranked = await runToolContract(searchRunwaysTool, query);
+    expect(ranked.structuredContent).toMatchObject({
+      totalCount: 3,
+      runways: [
+        { runway: { id: 244323 } },
+        { runway: { id: 700100 }, distanceKm: 0 },
+        { runway: { id: 244324 } },
+      ],
+    });
+    expect(JSON.stringify(ranked.content)).toMatch(/11901 ft[\s\S]*10007 ft[\s\S]*9426 ft/);
+    const airports = await runToolContract(searchRunwaysTool, {
+      ...query,
+      include_closed_airports: true,
+    });
+    expect(airports.structuredContent).toMatchObject({ totalCount: 4 });
+    expect(JSON.stringify(airports.content)).toContain('CLOSEDX');
+    const ny = { airport_code: 'JFK', radius_km: 1, include_closed_airports: true };
+    const open = await runToolContract(searchRunwaysTool, ny);
+    expect(open.structuredContent).toMatchObject({ totalCount: 1 });
+    const both = await runToolContract(searchRunwaysTool, { ...ny, include_closed_runways: true });
+    expect(both.structuredContent).toMatchObject({ totalCount: 2 });
+    expect(JSON.stringify(both.content)).toContain('closed: yes');
+  });
+
   it('orders the full filtered set by length before paging, including missing lengths', async () => {
     const query = { sort: 'length_desc' } as const;
     const first = await runToolContract(searchRunwaysTool, { ...query, limit: 2 });
@@ -392,6 +507,8 @@ describe('searchRunwaysTool content and displaced thresholds', () => {
     const { text, structured } = await call({ country: 'CA', include_closed_airports: true });
     const row = structured.runways.find((r) => r.runway.id === 249263);
     expect(row?.runway.surface).toBe('GRASS&amp;GRAVEL');
+    expect(row?.runway.surfaceClasses).toEqual(['gravel', 'grass']);
+    expect(text).toContain('surface classes: gravel, grass');
     expect(text).toContain('| surface: GRASS&amp;amp;GRAVEL |');
     expect(text).toContain('headings (true): 06 —° / 24 —° | displaced threshold: 06 — / 24 —');
   });

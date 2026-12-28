@@ -18,18 +18,14 @@ import { join } from 'node:path';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
-import {
-  containsPhrase,
-  type JoinedToken,
-  matchesTextToken,
-  nameScore,
-  type SearchText,
-  tokenizeSearchText,
-} from './airport-search-text.js';
+import { matchesType, passesAirportFacets } from './airport-facets.js';
+import { AirportSearch } from './airport-search.js';
+import { tokenizeSearchText } from './airport-search-text.js';
 import { bool, compact, forEachRow, int, num, positiveInt, reqInt, reqStr, str } from './csv.js';
 import { resolveBundledDataDir } from './data-dir.js';
 import { bearingDeg, haversineKm, nearest } from './geo.js';
 import { RankedPage } from './ranked-page.js';
+import { classifySurface } from './runway-surface.js';
 import { readSnapshot, type Snapshot } from './snapshot.js';
 import type {
   Airport,
@@ -53,6 +49,7 @@ import type {
   RunwaySearchResult,
   SearchFilters,
   SearchResult,
+  TypeSelection,
 } from './types.js';
 
 const CSV_FILES = {
@@ -106,53 +103,6 @@ const CODE_PRIORITY: readonly { via: ResolvedVia; key: keyof Airport }[] = [
   { via: 'local_code', key: 'localCode' },
 ] as const;
 
-/** One airport's search text: every indexed token, plus name and municipality in order. */
-interface AirportText {
-  municipality: string[];
-  name: SearchText;
-  tokens: Set<string>;
-}
-
-function addIndexedTokens(index: Set<string>, text: SearchText): void {
-  for (const token of text.split) index.add(token);
-  for (const { token } of text.joined) index.add(token);
-}
-
-/** An airport matches a code term by code equality or by satisfying its text requirements. */
-interface SearchTerm {
-  codeHolders: ReadonlySet<number> | undefined;
-  text: TextRequirements;
-}
-
-interface TextRequirements {
-  joined: Map<string, { token: string; split: readonly string[] }>;
-  literal: Set<string>;
-}
-
-function addRequirements(requirements: TextRequirements, text: SearchText): void {
-  let cursor = 0;
-  for (const { start, end, token } of text.joined) {
-    for (; cursor < start; cursor++) requirements.literal.add(text.split[cursor] as string);
-    const split = [...new Set(text.split.slice(start, end))];
-    const key = `${token} ${split.join(' ')}`;
-    if (!requirements.joined.has(key)) requirements.joined.set(key, { token, split });
-    cursor = end;
-  }
-  for (; cursor < text.split.length; cursor++)
-    requirements.literal.add(text.split[cursor] as string);
-}
-
-function meetsRequirements(tokens: ReadonlySet<string>, requirements: TextRequirements): boolean {
-  for (const token of requirements.literal) {
-    if (!matchesTextToken(tokens, token)) return false;
-  }
-  for (const { token, split } of requirements.joined.values()) {
-    if (!matchesTextToken(tokens, token) && !split.every((part) => matchesTextToken(tokens, part)))
-      return false;
-  }
-  return true;
-}
-
 /**
  * Force a full GC so the transient parse garbage (raw file strings, per-field
  * slices) is returned to the OS at the end of `load()` rather than reclaimed
@@ -179,6 +129,7 @@ export class AirportDataService {
   private readonly frequenciesByAirportRef = new Map<number, Frequency[]>();
   private readonly navaidsByAirportIdent = new Map<string, Navaid[]>();
   private readonly navaidIdentIndex = new Map<string, Navaid[]>();
+  private readonly navaidNames: { navaid: Navaid; whole: string; words: string[] }[] = [];
   private readonly countriesByCode = new Map<string, Country>();
   private readonly regionsByCode = new Map<string, Region>();
   /** alpha-2 country code → airport count (excludes closed). */
@@ -193,8 +144,7 @@ export class AirportDataService {
   private navaidCoords = new Float64Array(0);
   private navaidList: Navaid[] = [];
 
-  /** Per-airport search text, keyed by id (not parallel to `airportCoordIds`). */
-  private readonly textByAirportId = new Map<number, AirportText>();
+  private readonly airportSearch = new AirportSearch(this.codeIndex, this.sharedCodeHolders);
 
   /** The bundle's snapshot.json record; undefined for a data drop without one. */
   private snapshot: Snapshot | undefined;
@@ -264,6 +214,7 @@ export class AirportDataService {
         }),
       };
       this.countriesByCode.set(code.toUpperCase(), country);
+      this.airportSearch.places.addCountry(country);
     });
   }
 
@@ -282,6 +233,7 @@ export class AirportDataService {
         }),
       };
       this.regionsByCode.set(code.toUpperCase(), region);
+      this.airportSearch.places.addRegion(region);
     });
   }
 
@@ -325,7 +277,7 @@ export class AirportDataService {
       lons.push(lon);
       this.airportCoordIds.push(airport.id);
 
-      this.indexTokens(airport);
+      this.airportSearch.indexTokens(airport);
 
       if (airport.type !== 'closed') {
         if (airport.isoCountry) {
@@ -399,92 +351,22 @@ export class AirportDataService {
     else holders.push({ airport, spaces: [via] });
   }
 
-  private indexTokens(airport: Airport): void {
-    const name = tokenizeSearchText(airport.name);
-    const municipality = tokenizeSearchText(airport.municipality ?? '');
-    const tokens = new Set<string>();
-    addIndexedTokens(tokens, name);
-    addIndexedTokens(tokens, municipality);
-    if (airport.keywords) addIndexedTokens(tokens, tokenizeSearchText(airport.keywords));
-    this.textByAirportId.set(airport.id, { municipality: municipality.split, name, tokens });
-  }
-
-  /**
-   * Split a trimmed query into its AND terms and its tokens in query order, which
-   * ranking reads. A word that is an exact code becomes a term its code holders
-   * also satisfy; the tokens of every other word join one shared text term. Each
-   * distinct word is tokenized once and each distinct token or code term matched
-   * once, so matching work grows with the number of distinct tokens and codes in
-   * the query.
-   */
-  private queryTerms(query: string): {
-    exactCodeHolders: ReadonlySet<number> | undefined;
-    queryTokens: SearchText;
-    minQueryLength: number;
-    terms: SearchTerm[];
-  } {
-    const words = query.split(/\s+/);
-    const tokensByWord = new Map<string, SearchText>();
-    const textTokens: TextRequirements = { literal: new Set(), joined: new Map() };
-    /** Keyed by code and tokens, which together decide what a code term matches. */
-    const codeTerms = new Map<string, SearchTerm>();
-    const queryJoined: JoinedToken[] = [];
-    const queryTokens: SearchText = { split: [], joined: queryJoined };
-    let minQueryLength = 0;
-    let exactCodeHolders: ReadonlySet<number> | undefined;
-    for (const word of words) {
-      let tokens = tokensByWord.get(word);
-      if (tokens === undefined) {
-        tokens = tokenizeSearchText(word);
-        tokensByWord.set(word, tokens);
-        if (tokens.split.length > 0) {
-          const code = word.toUpperCase();
-          const winner = this.codeIndex.get(code);
-          if (winner === undefined) {
-            addRequirements(textTokens, tokens);
-          } else {
-            const key = `${code} ${JSON.stringify(tokens)}`;
-            if (!codeTerms.has(key)) {
-              const codeHolders = new Set([winner]);
-              for (const holder of this.sharedCodeHolders.get(code) ?? []) {
-                codeHolders.add(holder.airport.id);
-              }
-              const text: TextRequirements = { literal: new Set(), joined: new Map() };
-              addRequirements(text, tokens);
-              codeTerms.set(key, { codeHolders, text });
-              if (words.length === 1) exactCodeHolders = codeHolders;
-            }
-          }
-        }
-      }
-      const offset = queryTokens.split.length;
-      for (const token of tokens.split) queryTokens.split.push(token);
-      minQueryLength += tokens.split.length;
-      for (const { token, start, end } of tokens.joined) {
-        queryJoined.push({ token, start: start + offset, end: end + offset });
-        minQueryLength -= end - start - 1;
-      }
-    }
-    const terms = [...codeTerms.values()];
-    if (textTokens.literal.size || textTokens.joined.size)
-      terms.push({ codeHolders: undefined, text: textTokens });
-    return { exactCodeHolders, queryTokens, minQueryLength, terms };
-  }
-
   private loadRunways(csv: string): void {
     forEachRow({ text: csv, ...CSV_FILES.runways }, (r) => {
       const airportRef = int(r.get('airport_ref'));
       if (airportRef === undefined) return;
+      const surface = str(r.get('surface'));
       const runway: Runway = {
         id: reqInt(r.get('id'), 'runways.id'),
         airportRef,
         airportIdent: reqStr(r.get('airport_ident'), 'runways.airport_ident'),
         lighted: bool(r.get('lighted')),
         closed: bool(r.get('closed')),
+        surfaceClasses: classifySurface(surface),
         ...compact({
-          lengthFt: int(r.get('length_ft')),
-          widthFt: int(r.get('width_ft')),
-          surface: str(r.get('surface')),
+          lengthFt: positiveInt(r.get('length_ft')),
+          widthFt: positiveInt(r.get('width_ft')),
+          surface,
           leIdent: str(r.get('le_ident')),
           leLatitudeDeg: num(r.get('le_latitude_deg')),
           leLongitudeDeg: num(r.get('le_longitude_deg')),
@@ -507,6 +389,7 @@ export class AirportDataService {
     forEachRow({ text: csv, ...CSV_FILES.frequencies }, (r) => {
       const airportRef = int(r.get('airport_ref'));
       if (airportRef === undefined) return;
+      const frequencyMhz = num(r.get('frequency_mhz'));
       const freq: Frequency = {
         id: reqInt(r.get('id'), 'airport-frequencies.id'),
         airportRef,
@@ -514,7 +397,7 @@ export class AirportDataService {
         type: reqStr(r.get('type'), 'airport-frequencies.type'),
         ...compact({
           description: str(r.get('description')),
-          frequencyMhz: num(r.get('frequency_mhz')),
+          frequencyMhz: frequencyMhz !== undefined && frequencyMhz > 0 ? frequencyMhz : undefined,
         }),
       };
       pushToMap(this.frequenciesByAirportRef, airportRef, freq);
@@ -558,6 +441,12 @@ export class AirportDataService {
       // navaidList index == coordinate index (both arrays grow in lockstep).
       this.navaidList.push(navaid);
       pushToMap(this.navaidIdentIndex, navaid.ident.toUpperCase(), navaid);
+      const { split, joined } = tokenizeSearchText(navaid.name, { keepStopwords: true });
+      this.navaidNames.push({
+        navaid,
+        whole: split.join(' '),
+        words: joined.length ? split.concat(joined.map(({ token }) => token)) : split,
+      });
       lats.push(lat);
       lons.push(lon);
 
@@ -623,6 +512,19 @@ export class AirportDataService {
     return this.frequenciesByAirportRef.get(id) ?? [];
   }
 
+  /** Group matching roles before airport selection so multiple roles never duplicate an airport. */
+  matchingFrequencies(channelsMhz: readonly number[]): ReadonlyMap<number, readonly Frequency[]> {
+    const matches = new Map<number, Frequency[]>();
+    for (const [id, rows] of this.frequenciesByAirportRef) {
+      for (const row of rows) {
+        if (row.frequencyMhz !== undefined && channelsMhz.includes(row.frequencyMhz)) {
+          pushToMap(matches, id, row);
+        }
+      }
+    }
+    return matches;
+  }
+
   /** Look up a country by alpha-2 code (case-insensitive). */
   country(code: string | undefined): Country | undefined {
     if (!code) return;
@@ -641,68 +543,7 @@ export class AirportDataService {
    * Applies the country/region facets and the shared `AirportFacets`.
    */
   search(filters: SearchFilters): SearchResult {
-    // A query of only stopwords/punctuation tokenizes to nothing. That is NOT
-    // the same as an omitted/blank query (which browses by facets): the caller
-    // supplied search intent that matched no searchable term, so return zero
-    // with a flag the tool turns into a "no searchable terms" notice (#3).
-    const query = filters.query?.trim() ?? '';
-    const { exactCodeHolders, minQueryLength, queryTokens, terms } = this.queryTerms(query);
-    if (query && terms.length === 0) {
-      return { airports: [], totalMatched: 0, noSearchableTerms: true };
-    }
-    const upperQuery = query.toUpperCase();
-    const country = filters.country?.toUpperCase();
-    const region = filters.region?.toUpperCase();
-    /**
-     * A one-word code query leads with a tier of its code holders and the airports
-     * whose municipality contains that word as whole tokens; a municipality holder
-     * wins a score tie (#38).
-     */
-    type Candidate = { airport: Airport; tier: number; score: number; city: number; order: number };
-    const compareRank = (
-      airport: Airport,
-      tier: number,
-      score: number,
-      city: number,
-      b: Candidate,
-    ) =>
-      b.tier - tier ||
-      b.score - score ||
-      b.city - city ||
-      airport.name.localeCompare(b.airport.name);
-    const compare = (a: Candidate, b: Candidate) =>
-      compareRank(a.airport, a.tier, a.score, a.city, b) || a.order - b.order;
-    const page = new RankedPage(filters.limit, filters.offset ?? 0, compare);
-    let totalMatched = 0;
-
-    for (const airport of this.airportsById.values()) {
-      if (!passesAirportFacets(airport, filters)) continue;
-      if (country && airport.isoCountry?.toUpperCase() !== country) continue;
-      if (region && airport.isoRegion?.toUpperCase() !== region) continue;
-
-      const text = this.textByAirportId.get(airport.id);
-      if (!text) continue;
-      if (
-        !terms.every(
-          ({ codeHolders, text: requirements }) =>
-            codeHolders?.has(airport.id) || meetsRequirements(text.tokens, requirements),
-        )
-      )
-        continue;
-      const city = exactCodeHolders && containsPhrase(text.municipality, queryTokens.split) ? 1 : 0;
-      const tier = city || exactCodeHolders?.has(airport.id) ? 1 : 0;
-      const score = scoreAirport(airport, upperQuery, text.name, queryTokens, minQueryLength);
-      const order = totalMatched++;
-      // Later dataset rows lose comparator ties. Reject before allocating a candidate.
-      const worst = page.worst;
-      if (worst && compareRank(airport, tier, score, city, worst) >= 0) continue;
-      page.offer({ airport, tier, score, city, order });
-    }
-
-    return {
-      airports: page.rows().map((m) => m.airport),
-      totalMatched,
-    };
+    return this.airportSearch.search(filters, this.airportsById.values());
   }
 
   /**
@@ -710,7 +551,7 @@ export class AirportDataService {
    * Mirrors `search()`'s airport-first filter order: airport-level facets
    * (country/region and the shared `AirportFacets`) narrow the airport set
    * first, then each surviving airport's runways are filtered by
-   * surface (case-insensitive substring), min length/width, lighting, and the
+   * surface (substring and class), min length/width, lighting, and the
    * closed-runway flag. Returns one row per runway in traversal order, or
    * nearest-airport order for spatial queries. Longest-first ranking uses
    * that same order to break ties.
@@ -724,6 +565,7 @@ export class AirportDataService {
     const region = filters.region?.toUpperCase();
     const surfaces = typeof filters.surface === 'string' ? [filters.surface] : filters.surface;
     const fragments = surfaces?.map((fragment) => fragment.trim().toLowerCase());
+    const classes = filters.surfaceClass && new Set(filters.surfaceClass);
     const { spatial } = filters;
     const airportFacets: AirportFacets = {
       ...filters,
@@ -745,6 +587,7 @@ export class AirportDataService {
           })
         : undefined;
     let totalMatched = 0;
+    let airportCount = 0;
 
     for (const airport of this.airportsById.values()) {
       if (!passesAirportFacets(airport, airportFacets)) continue;
@@ -764,6 +607,7 @@ export class AirportDataService {
         if (distanceKm > spatial.radiusKm) continue;
       }
 
+      const before = totalMatched;
       for (const runway of runways) {
         if (!filters.includeClosedRunways && runway.closed) continue;
         if (filters.lighted !== undefined && runway.lighted !== filters.lighted) continue;
@@ -777,6 +621,11 @@ export class AirportDataService {
           (runway.widthFt === undefined || runway.widthFt < filters.minWidthFt)
         )
           continue;
+        if (classes) {
+          const tags = runway.surfaceClasses;
+          if (tags.length ? !tags.some((tag) => classes.has(tag)) : !classes.has('unclassified'))
+            continue;
+        }
         if (fragments) {
           const surface = runway.surface?.trim().toLowerCase();
           if (surface === undefined || !fragments.some((fragment) => surface.includes(fragment)))
@@ -787,10 +636,12 @@ export class AirportDataService {
         else if (order >= offset && matches.length < filters.limit)
           matches.push({ airport, runway, distanceKm: null, bearingDeg: null });
       }
+      if (totalMatched > before) airportCount++;
     }
 
     if (page) {
       return {
+        airportCount,
         matches: page.rows().map(({ airport, runway, distanceKm }) => ({
           airport,
           runway,
@@ -807,7 +658,7 @@ export class AirportDataService {
         totalMatched,
       };
     }
-    return { matches, totalMatched };
+    return { matches, totalMatched, airportCount };
   }
 
   /**
@@ -853,7 +704,7 @@ export class AirportDataService {
     lon: number,
     radiusKm: number,
     limit: number,
-    type: string | undefined,
+    type: TypeSelection | undefined,
     offset = 0,
     geography?: NavaidGeography,
   ): NavaidPage<NavaidWithDistance> {
@@ -864,7 +715,7 @@ export class AirportDataService {
       lon,
       radiusKm,
       limit,
-      (i) => !type || this.navaidList[i]?.type === type,
+      (i) => !type || matchesType((this.navaidList[i] as Navaid).type, type),
       offset,
       filter && ((i) => filter.accept(this.navaidList[i] as Navaid)),
     );
@@ -888,7 +739,7 @@ export class AirportDataService {
    */
   navaidsForAirport(
     ident: string,
-    type: string | undefined,
+    type: TypeSelection | undefined,
     limit: number,
     offset = 0,
     area?: { latitudeDeg: number; longitudeDeg: number; radiusKm: number },
@@ -907,7 +758,7 @@ export class AirportDataService {
   /** Page through the exact ident's holders in dataset order, after filtering by type. */
   navaidsByIdent(
     ident: string,
-    type: string | undefined,
+    type: TypeSelection | undefined,
     limit: number,
     offset = 0,
     geography?: NavaidGeography,
@@ -921,10 +772,32 @@ export class AirportDataService {
     );
   }
 
+  /** Require every word prefix, preserving source order within each match tier. */
+  navaidsByName(
+    name: string,
+    type: TypeSelection | undefined,
+    limit: number,
+    offset = 0,
+    geography?: NavaidGeography,
+  ): NavaidPage {
+    const { split } = tokenizeSearchText(name, { keepStopwords: true });
+    if (!split.length) return { navaids: [], totalMatched: 0 };
+    const whole = split.join(' ');
+    const terms = [...new Set(split)];
+    const exact: Navaid[] = [];
+    const partial: Navaid[] = [];
+    for (const entry of this.navaidNames) {
+      if (entry.whole === whole) exact.push(entry.navaid);
+      else if (terms.every((term) => entry.words.some((word) => word.startsWith(term))))
+        partial.push(entry.navaid);
+    }
+    return navaidPage(exact.concat(partial), type, limit, offset, geography);
+  }
+
   /** Page through the whole dataset in source order when geography is the only anchor. */
   navaidsByGeography(
     geography: NavaidGeography,
-    type: string | undefined,
+    type: TypeSelection | undefined,
     limit: number,
     offset = 0,
   ): NavaidPage {
@@ -976,25 +849,6 @@ export class AirportDataService {
   }
 }
 
-/**
- * The airport-level facets every airport scan applies. `closed` is a type, so a
- * `type` facet decides closed airports on its own and `includeClosed` widens
- * only an untyped scan. Reads fields only: nothing is allocated per airport.
- */
-function passesAirportFacets(airport: Airport, facets: AirportFacets): boolean {
-  const { type, scheduledService, minElevationFt, maxElevationFt } = facets;
-  if (type ? airport.type !== type : !facets.includeClosed && airport.type === 'closed')
-    return false;
-  if (scheduledService !== undefined && airport.scheduledService !== scheduledService) return false;
-  const { elevationFt } = airport;
-  if (elevationFt === undefined)
-    return minElevationFt === undefined && maxElevationFt === undefined;
-  return (
-    (minElevationFt === undefined || elevationFt >= minElevationFt) &&
-    (maxElevationFt === undefined || elevationFt <= maxElevationFt)
-  );
-}
-
 /** Count only in-scope records of unknown region, never known non-matches. */
 function navaidGeography(geography?: NavaidGeography) {
   if (!geography) return;
@@ -1020,7 +874,7 @@ function navaidGeography(geography?: NavaidGeography) {
 
 function navaidPage(
   all: Navaid[] | undefined,
-  type: string | undefined,
+  type: TypeSelection | undefined,
   limit: number,
   offset: number,
   geography?: NavaidGeography,
@@ -1033,7 +887,7 @@ function navaidPage(
   const navaids: Navaid[] = [];
   let totalMatched = 0;
   for (const navaid of all) {
-    if (type && navaid.type !== type) continue;
+    if (type && !matchesType(navaid.type, type)) continue;
     if (
       area &&
       haversineKm(area.latitudeDeg, area.longitudeDeg, navaid.latitudeDeg, navaid.longitudeDeg) >
@@ -1045,37 +899,6 @@ function navaidPage(
     if (order >= offset && navaids.length < limit) navaids.push(navaid);
   }
   return { navaids, totalMatched, ...filter?.omissions };
-}
-
-/**
- * Light relevance score: prefer operational over closed, larger airports over
- * smaller, scheduled-service fields, IATA equality, and name hits on the query.
- * Transparent ordering criteria — no synthetic composite "confidence".
- */
-const TYPE_RANK: Record<string, number> = {
-  large_airport: 6,
-  medium_airport: 5,
-  small_airport: 4,
-  seaplane_base: 3,
-  heliport: 2,
-  balloonport: 1,
-  closed: 0,
-};
-
-function scoreAirport(
-  airport: Airport,
-  query: string,
-  name: SearchText,
-  queryTokens: SearchText,
-  minQueryLength: number,
-): number {
-  let score = (TYPE_RANK[airport.type] ?? 0) * 10;
-  if (airport.scheduledService) score += 5;
-  if (query) {
-    if (airport.iataCode?.toUpperCase() === query) score += 50;
-    score += nameScore(name, queryTokens, minQueryLength);
-  }
-  return score;
 }
 
 // --- Init/accessor pattern ---

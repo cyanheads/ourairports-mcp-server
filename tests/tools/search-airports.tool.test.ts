@@ -354,6 +354,16 @@ describe('searchAirportsTool native text and apostrophe variants', () => {
       '990303,CN-0508,heliport,金鸭子直升机场,34,113,100,AS,CN,CN-HA,Pingdingshan,no,,,,,,',
       "990304,KORD,large_airport,Chicago O'Hare International Airport,41,-88,100,NA,US,US-IL,Chicago,yes,,,,,,",
       '990305,US-4657,closed,Pūko‘o Airport,21,-156,12,OC,US,US-HI,Kaunakakai,no,,,,,,',
+      "990306,ZLXY,large_airport,Xi'an Airport,34,108,100,AS,CN,CN-61,,yes,,,,,,",
+      '990307,ZSHC,large_airport,Hangzhou Xiaoshan,30,120,100,AS,CN,CN-33,,yes,,,,,,',
+      '990308,EDDL,medium_airport,Düsseldorf Köln,51,6,100,EU,DE,DE-NW,Tromsø,yes,,,,,,,Ålesund',
+      '990309,EDAA,large_airport,Alpha Airport,51,6,100,EU,DE,DE-NW,,yes,,,,,,,Düsseldorf Köln',
+      '990310,SBTE,medium_airport,Teresina,-5,-42,100,SA,BR,BR-MT,,yes,,THE,,,,,',
+      '990311,KAND,small_airport,Anderson,34,-82,100,NA,US,US-WA,,no,,AND,,,,,',
+      '990312,SA35,large_airport,Argentine Airfield,-30,-60,100,SA,AR,AR-X,,no,,,,AND,,,',
+      '990313,ANDY,large_airport,Andrews Airport,30,-80,100,NA,US,US-WA,,yes,,,,,,',
+      '990314,ZMNT,small_airport,Mount Washington,40,-70,100,NA,US,US-NY,,no,,,,,,',
+      '990315,ZBIG,large_airport,Mount Hill,40,-80,100,NA,US,US-WA,,yes,,,,,,',
     ]);
     searchService = fixture.service;
     cleanup = fixture.cleanup;
@@ -366,12 +376,56 @@ describe('searchAirportsTool native text and apostrophe variants', () => {
   it.each([
     ['Pingdingshan 金鸭子国际机场', 'CN-0506', '金鸭子国际机场'],
     ['Ohare Chicago', 'KORD', "Chicago O'Hare International Airport"],
+    ['Xian', 'ZLXY', "Xi'an Airport"],
+    ['the Tromso', 'EDDL', 'Düsseldorf Köln'],
+    ['Teresina', 'SBTE', 'Teresina'],
+    ['Xi’an', 'ZLXY', "Xi'an Airport"],
+    ["The Xi'an", 'ZLXY', "Xi'an Airport"],
+    ['Tromsoe', 'EDDL', 'Düsseldorf Köln'],
+    ['Aalesund', 'EDDL', 'Düsseldorf Köln'],
+    [' the ', 'SBTE', 'Teresina'],
+    ['KSEA,WA,USA', 'KSEA', 'Seattle Tacoma International Airport'],
+    ['KSEA US-WA United States', 'KSEA', 'Seattle Tacoma International Airport'],
+    ['Argentine Córdoba', 'SA35', 'Argentine Airfield'],
+    ['Argentine AR-X', 'SA35', 'Argentine Airfield'],
+    ['Argentine X Argentina', 'SA35', 'Argentine Airfield'],
   ])('preserves the displayed name for %j', async (query, ident, name) => {
     const result = await runToolContract(searchAirportsTool, { query });
     expect(result.structuredContent).toMatchObject({ airports: [{ ident, name }], totalCount: 1 });
     expect(result.content[0]).toMatchObject({
       text: expect.stringContaining(`**${name}** (ident ${ident},`),
     });
+  });
+
+  it.each([
+    ['Mount Washington', 'ZMNT', 'ZBIG'],
+    ['Mount Washington United States', 'ZMNT', 'ZBIG'],
+    ['Duesseldorf Koln', 'EDDL', 'EDAA'],
+    ['Düsseldorf Koeln', 'EDDL', 'EDAA'],
+    ['And', 'KAND', 'SA35'],
+  ])('ranks and counts each holder once across pages for %s', async (query, first, last) => {
+    for (const [offset, ident] of [first, last].entries()) {
+      const result = await runToolContract(searchAirportsTool, { query, limit: 1, offset });
+      expect(result.structuredContent).toMatchObject({ airports: [{ ident }], totalCount: 2 });
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining(ident) });
+    }
+  });
+
+  it.each(['THE!', 'the of and', 'an', 'a', '!!!', 'of'])('keeps %j tokenless', async (query) => {
+    const result = await runToolContract(searchAirportsTool, { query });
+    expect(result.structuredContent).toMatchObject({ airports: [], totalCount: 0 });
+    expect(JSON.stringify(result.content)).toContain('no searchable terms');
+  });
+
+  it('enforces facets on code and place matches', async () => {
+    const chosen = await runToolContract(searchAirportsTool, { query: 'AND', country: 'AR' });
+    expect(chosen.structuredContent).toMatchObject({ airports: [{ ident: 'SA35' }] });
+    expect(JSON.stringify(chosen.content)).toContain('SA35');
+    for (const query of ['AND', 'Seattle WA', 'The US', 'KSEA WA Argentina']) {
+      const result = await runToolContract(searchAirportsTool, { query, country: 'FR' });
+      expect(result.structuredContent).toMatchObject({ airports: [], totalCount: 0 });
+      expect(JSON.stringify(result.content)).toContain('No airports matched');
+    }
   });
 
   it('pages a native prefix through two continuations and past the end', async () => {
@@ -441,6 +495,42 @@ describe('searchAirportsTool closed type and scheduled service (#33, #35)', () =
     return { text, structured: result.structuredContent as Structured };
   }
 
+  it('reports closed matches beside paging guidance and empty results', async () => {
+    for (const [offset, hint] of [
+      [0, 'nextOffset'],
+      [2, '00AK'],
+      [3, 'Offset 3'],
+    ] as const) {
+      const { structured, text } = await call({
+        query: 'field',
+        limit: 1,
+        offset,
+        include_closed: false,
+      });
+      expect(structured).toMatchObject({ totalCount: 3, closedMatchCount: 1 });
+      expect(structured.notice).toContain('1 closed airport also matches.');
+      expect(text).toContain(hint);
+      expect(text).toContain('1 closed airport also matches. Set include_closed to true');
+      expect(text).toContain('**closedMatchCount:** 1');
+    }
+    const hidden = await call({ query: 'tied', country: 'FR' });
+    expect(hidden.structured).toMatchObject({ airports: [], totalCount: 0, closedMatchCount: 2 });
+    expect(hidden.structured.notice).toContain('No open airports matched');
+    expect(hidden.text).toContain('No open airports matched');
+    expect(hidden.text).toContain('2 closed airports also match.');
+    for (const input of [
+      { query: 'tied', scheduled_service: true },
+      { query: 'tied', type: 'closed' },
+      { query: 'tied', include_closed: true },
+      { query: ' ' },
+      {},
+    ] satisfies Input[]) {
+      const { structured, text } = await call(input);
+      expect(structured).not.toHaveProperty('closedMatchCount');
+      expect(text).not.toContain('closedMatchCount');
+    }
+  });
+
   it('returns closed airports for type closed whether include_closed is omitted or false', async () => {
     const opted = await call({ type: 'closed', include_closed: true });
     expect(opted.structured.totalCount).toBe(6);
@@ -497,7 +587,7 @@ describe('searchAirportsTool closed type and scheduled service (#33, #35)', () =
   it.each<[Input, string]>([
     [
       { query: 'zzznotaplace' },
-      'No airports matched "zzznotaplace". Broaden the query or set include_closed if you expect a closed field. If you have an airport code, try ourairports_get_airport.',
+      'No airports matched "zzznotaplace". Broaden the query. If you have an airport code, try ourairports_get_airport.',
     ],
     [
       { country: 'PN', scheduled_service: true },
@@ -517,7 +607,7 @@ describe('searchAirportsTool closed type and scheduled service (#33, #35)', () =
     ],
     [
       { query: 'zzznotaplace', region: 'US-WA' },
-      'No airports matched "zzznotaplace" with region=US-WA. Broaden the query, relax facets, verify country/region codes with ourairports_list_countries, or set include_closed if you expect a closed field. If you have an airport code, try ourairports_get_airport.',
+      'No airports matched "zzznotaplace" with region=US-WA. Broaden the query, relax facets, or verify country/region codes with ourairports_list_countries. If you have an airport code, try ourairports_get_airport.',
     ],
   ])(
     'names the filters set and only remedies that could add rows for %j',

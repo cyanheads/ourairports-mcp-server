@@ -1,6 +1,9 @@
 /** @fileoverview Search text normalization, alternatives, and ordered name scoring. */
 
-const STOPWORDS = new Set(['the', 'of', 'and', 'a', 'an']);
+import { decompose } from './decompose.js';
+
+/** Standalone words normally omitted from airport text. */
+export const STOPWORDS = new Set(['the', 'of', 'and', 'a', 'an']);
 const NAME_ALTERNATIVES = new Map([
   ['intl', 'international'],
   ['rgnl', 'regional'],
@@ -30,7 +33,7 @@ const LATIN_FOLD = new Map([
   ['ᵫ', 'ue'],
 ]);
 
-/** One joined spelling replaces the consecutive split tokens in [start, end). */
+/** A joined spelling or indexed variant replaces the tokens in [start, end). */
 export interface JoinedToken {
   end: number;
   start: number;
@@ -45,24 +48,29 @@ export interface SearchText {
 
 const NO_JOINED_TOKENS: readonly JoinedToken[] = [];
 
+function fold(text: string): string {
+  return text
+    .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+    .normalize('NFC')
+    .replace(/[æđðħıłøœßþŧəᵫ]/g, (letter) => LATIN_FOLD.get(letter) ?? letter);
+}
+
 /** Normalize text while preserving native-script marks and the existing Latin folds. */
-export function tokenizeSearchText(text: string): SearchText {
+export function tokenizeSearchText(
+  text: string,
+  { keepStopwords = false, indexSpellings = false } = {},
+): SearchText {
   if (!/['`\P{ASCII}]/u.test(text)) {
     const split = text
       .toLowerCase()
       .match(/[a-z0-9]+/g)
-      ?.filter((word) => !STOPWORDS.has(word));
+      ?.filter((word) => keepStopwords || !STOPWORDS.has(word));
     return { split: split ?? [], joined: NO_JOINED_TOKENS };
   }
 
-  const normalized = text
-    // NFKD turns ´ into a space and a combining acute, but can introduce ʼ (ŉ → ʼn).
-    .replaceAll('´', "'")
-    .normalize('NFKD')
+  // NFKD turns ´ into a space and a combining acute, but can introduce ʼ (ŉ → ʼn).
+  const normalized = decompose(text.replaceAll('´', "'"))
     .toLowerCase()
-    .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
-    .normalize('NFC')
-    .replace(/[æđðħıłøœßþŧəᵫ]/g, (letter) => LATIN_FOLD.get(letter) ?? letter)
     .replace(/[’ʼʻ‘`]/g, "'");
   const words = normalized.match(
     /[\p{L}\p{N}][\p{L}\p{N}\p{M}]*(?:'[\p{L}\p{N}][\p{L}\p{N}\p{M}]*)*/gu,
@@ -70,18 +78,34 @@ export function tokenizeSearchText(text: string): SearchText {
   const split: string[] = [];
   let joined: JoinedToken[] | undefined;
   for (const word of words ?? []) {
-    const start = split.length;
-    for (const part of word.split("'")) {
-      if (!STOPWORDS.has(part)) split.push(part);
+    const literal = fold(word);
+    const expanded =
+      indexSpellings && /[aou]\u0308|a\u030a|ø/.test(word)
+        ? fold(
+            word
+              .replace(/([aou])\u0308/g, '$1e')
+              .replaceAll('a\u030a', 'aa')
+              .replaceAll('ø', 'oe'),
+          )
+        : undefined;
+    if (!literal.includes("'") && !keepStopwords && STOPWORDS.has(literal)) {
+      if (expanded) split.push(expanded);
+      continue;
     }
-    if (!word.includes("'")) continue;
-    const token = word.replaceAll("'", '');
-    if (STOPWORDS.has(token)) continue;
-    if (split.length === start) {
-      split.push(token);
-    } else {
+    const start = split.length;
+    for (const part of literal.split("'")) split.push(part);
+    if (literal.includes("'")) {
       joined ??= [];
-      joined.push({ token, start, end: split.length });
+      joined.push({ token: literal.replaceAll("'", ''), start, end: split.length });
+    }
+    if (expanded) {
+      joined ??= [];
+      for (const [i, token] of expanded.split("'").entries()) {
+        if (token !== split[start + i])
+          joined.push({ token, start: start + i, end: start + i + 1 });
+      }
+      if (expanded.includes("'"))
+        joined.push({ token: expanded.replaceAll("'", ''), start, end: split.length });
     }
   }
   return { split, joined: joined ?? NO_JOINED_TOKENS };
@@ -128,22 +152,23 @@ function splitNameScore(name: readonly string[], query: readonly string[]): numb
 function choices(text: SearchText, position: number): { token: string; end: number }[] {
   const literal = text.split[position];
   if (literal === undefined) return [];
-  const joined = text.joined.find(({ start }) => start === position);
-  const split = { token: literal, end: position + 1 };
-  return joined ? [split, joined] : [split];
+  return [
+    { token: literal, end: position + 1 },
+    ...text.joined.filter(({ start }) => start === position),
+  ];
 }
 
 /** A whole name earns +30; a consecutive match, allowing a final prefix, earns +10. */
 export function nameScore(name: SearchText, query: SearchText, minQueryLength: number): number {
   const splitScore = splitNameScore(name.split, query.split);
   if (
-    splitScore ||
+    splitScore === 30 ||
     (!name.joined.length && !query.joined.length) ||
     minQueryLength > name.split.length
   )
     return splitScore;
 
-  let score = 0;
+  let score = splitScore;
   for (let start = 0; start <= name.split.length - minQueryLength; start++) {
     const remaining = [{ nameAt: start, queryAt: 0 }];
     const visited = new Set<string>();

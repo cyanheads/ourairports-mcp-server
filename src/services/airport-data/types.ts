@@ -9,6 +9,8 @@
  * @module src/services/airport-data/types
  */
 
+import type { SurfaceClass } from './runway-surface.js';
+
 /** OurAirports airport type values (the seven verified live `type` enum values). */
 export type AirportType =
   | 'large_airport'
@@ -95,6 +97,7 @@ export interface Runway {
   lengthFt?: number;
   lighted: boolean;
   surface?: string;
+  surfaceClasses: SurfaceClass[];
   widthFt?: number;
 }
 
@@ -218,19 +221,24 @@ export interface NavaidPage<T = Navaid> {
   totalMatched: number;
 }
 
+/** A scalar or an OR selection of airport or navaid types. */
+export type TypeSelection = string | readonly string[];
+
 /**
  * Airport-level facets shared by airport search, runway search, and the nearby
- * scan. `type` selects one type, `closed` included, so `type: 'closed'` needs no
- * `includeClosed`; without `type`, closed airports pass only with it.
+ * scan. Explicit types decide closure. Without a type filter, closed airports
+ * pass only with `includeClosed`.
  * `scheduledService` is tri-state — omitted means "either".
  * An elevation bound requires a recorded field elevation, including zero.
  */
 export interface AirportFacets {
+  /** Matching roles by airport id when an airport radio filter is active. */
+  frequencyMatches?: ReadonlyMap<number, readonly Frequency[]>;
   includeClosed: boolean;
   maxElevationFt?: number;
   minElevationFt?: number;
   scheduledService?: boolean;
-  type?: string;
+  type?: TypeSelection;
 }
 
 /** Filters accepted by the full-text / faceted airport search. */
@@ -245,6 +253,8 @@ export interface SearchFilters extends AirportFacets {
 /** Result of an airport search — the hits plus the pre-limit total. */
 export interface SearchResult {
   airports: Airport[];
+  /** Positive count of matching airports hidden by the default closed filter. */
+  closedMatchCount?: number;
   /**
    * True when a non-blank `query` tokenized to nothing (only stopwords or
    * punctuation) — distinct from a genuine zero-match. The tool surfaces a
@@ -258,14 +268,15 @@ export interface SearchResult {
  * Filters accepted by the runway-attribute search. Airport-level facets
  * (country/region/type/scheduledService/includeClosedAirports, the last acting
  * as `AirportFacets.includeClosed`) narrow the airport set first; runway-level
- * facets (surface/minLengthFt/minWidthFt/lighted/includeClosedRunways) then
+ * facets (surface/surfaceClass/minLengthFt/minWidthFt/lighted/includeClosedRunways) then
  * filter each surviving airport's runways.
  *
  * `minLengthFt`/`minWidthFt` are exclusion thresholds: a runway with an unknown
  * value for the corresponding field is excluded, never treated as passing.
  * `lighted` is tri-state — omitted means "either", not "unlighted".
  */
-export interface RunwaySearchFilters extends Omit<AirportFacets, 'includeClosed'> {
+export interface RunwaySearchFilters
+  extends Omit<AirportFacets, 'includeClosed' | 'frequencyMatches'> {
   country?: string;
   includeClosedAirports: boolean;
   includeClosedRunways: boolean;
@@ -278,6 +289,7 @@ export interface RunwaySearchFilters extends Omit<AirportFacets, 'includeClosed'
   sort?: 'length_desc';
   spatial?: { latitude: number; longitude: number; radiusKm: number };
   surface?: string | readonly string[];
+  surfaceClass?: readonly (SurfaceClass | 'unclassified')[];
 }
 
 /** A matched runway paired with its airport — one flat join row per runway. */
@@ -288,8 +300,9 @@ export interface RunwayMatch {
   runway: Runway;
 }
 
-/** Result of a runway search — the flat rows (capped) plus the pre-limit total. */
+/** Airport and runway counts cover all matches before paging. */
 export interface RunwaySearchResult {
+  airportCount: number;
   matches: RunwayMatch[];
   totalMatched: number;
 }

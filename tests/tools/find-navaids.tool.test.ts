@@ -1,6 +1,6 @@
 /**
  * @fileoverview Tests for ourairports_find_navaids — the mode contract
- * (coordinate, airport, ident, or geography), distance and bearing from the
+ * (coordinate, airport, ident, name, or geography), distance and bearing from the
  * query point or airport reference point, kHz frequency surfacing with MHz only
  * for VHF-bearing types, the service-volume fields, pre-limit totals and
  * truncation disclosure, the found-but-unserved notice, the shared-code
@@ -360,6 +360,59 @@ async function callNavaids(input: z.input<typeof findNavaidsTool.input>) {
 }
 
 const JFK_POINT = { latitude: 40.6413, longitude: -73.7781, radius_km: 60 };
+
+describe('navaid name lookup', () => {
+  it('never expands an exact ident lookup into a name search', async () => {
+    const { structured, text } = await callNavaids({ ident: ' Seattle ' });
+    expect(structured).toMatchObject({ mode: 'ident', totalCount: 0, navaids: [] });
+    expect(text).toContain('No navaids matched ident "Seattle"');
+  });
+
+  it('keeps a multiline miss literal inside the notice', async () => {
+    const name = 'foo.\n# heading\n*bad*';
+    const { structured, text } = await callNavaids({ name });
+    expect(structured.notice).toContain(name);
+    expect(text).toContain('foo.\\\n> \\# heading\\\n> \\*bad\\*');
+  });
+
+  it.each([
+    ['  fór / grán  ', ['2J']],
+    ['LEO\u0301N', ['EON', 'LEN']],
+    ['closed (may 2016)', ['BIK']],
+    ['ook', []],
+    ['SEA the', []],
+    ['...', []],
+  ] as const)('matches every word prefix in %s at the service boundary', (name, expected) => {
+    const page = svc.navaidsByName(name, undefined, 50);
+    expect(page.navaids.map((aid) => aid.ident)).toEqual(expected);
+    expect(page.totalMatched).toBe(expected.length);
+  });
+
+  it('does not suggest a name on a filtered-out match or an ident past-end page', async () => {
+    for (const query of [
+      { ident: 'Seattle', type: 'NDB' },
+      { ident: 'Seattle', country: 'CA' },
+      { ident: 'Seattle', region: 'US-NY' },
+      { ident: 'SEA', offset: 1 },
+    ] as const) {
+      const { structured, text } = await callNavaids(query);
+      expect(structured.notice).not.toContain('Try name');
+      expect(text).not.toContain('Try name');
+    }
+  });
+
+  it('suggests matching names under the same filters without changing the exact results', async () => {
+    const { structured, text } = await callNavaids({
+      ident: 'Seattle',
+      country: 'US',
+      region: 'US-WA',
+      type: ['NDB', 'VORTAC'],
+    });
+    expect(structured).toMatchObject({ mode: 'ident', totalCount: 0, navaids: [] });
+    expect(structured.notice).toContain('Try name');
+    expect(text).toContain('Try name');
+  });
+});
 
 describe('findNavaidsTool pre-limit totals and truncation disclosure (#11)', () => {
   it('coordinate mode: counts every in-radius navaid before the limit and discloses the cap', async () => {

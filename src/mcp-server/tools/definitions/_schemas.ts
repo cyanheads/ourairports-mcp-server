@@ -17,6 +17,7 @@ import {
   COUNTRY_INPUT_PATTERN,
   REGION_INPUT_PATTERN,
 } from '@/services/airport-data/facet-codes.js';
+import { SURFACE_CLASSES } from '@/services/airport-data/runway-surface.js';
 import type {
   Airport,
   CodeResolution,
@@ -125,13 +126,21 @@ export const RunwaySchema = z
       .number()
       .nullable()
       .describe(
-        'Length of the full runway surface in feet, including displaced thresholds and overrun areas — not the usable takeoff or landing distance. Null when unknown.',
+        'Length of the full runway surface in feet, including displaced thresholds and overrun areas — not the usable takeoff or landing distance. Null for missing or nonpositive measurements.',
       ),
-    widthFt: z.number().nullable().describe('Runway width in feet, or null when unknown.'),
+    widthFt: z
+      .number()
+      .nullable()
+      .describe('Runway width in feet, or null for missing or nonpositive measurements.'),
     surface: z
       .string()
       .nullable()
       .describe('Surface material as recorded upstream (free text, e.g. ASP, CON, GRS), or null.'),
+    surfaceClasses: z
+      .array(z.enum(SURFACE_CLASSES))
+      .describe(
+        'Search categories from whole words and codes in the recorded surface. Mixed surfaces may have several. Empty for missing or unrecognized surfaces.',
+      ),
     lighted: z.boolean().describe('True when the runway is lighted.'),
     closed: z.boolean().describe('True when the runway is closed.'),
     leIdent: z.string().nullable().describe('Low-end runway designator (e.g. 16L), or null.'),
@@ -189,7 +198,9 @@ export const FrequencySchema = z
     frequencyMhz: z
       .number()
       .nullable()
-      .describe('Radio frequency in MHz (e.g. 122.9), or null when unknown.'),
+      .describe(
+        'Radio frequency in MHz (e.g. 122.9), or null for missing or nonpositive measurements.',
+      ),
   })
   .describe('An airport radio frequency (tower, ground, ATIS, etc.) in MHz.');
 
@@ -333,6 +344,7 @@ export function toRunway(r: Runway): z.infer<typeof RunwaySchema> {
     lengthFt: r.lengthFt ?? null,
     widthFt: r.widthFt ?? null,
     surface: r.surface ?? null,
+    surfaceClasses: [...r.surfaceClasses],
     lighted: r.lighted,
     closed: r.closed,
     leIdent: r.leIdent ?? null,
@@ -540,13 +552,13 @@ export function renderRunwaySpec(r: RunwayOutput): string {
   return `(id ${r.id}) — length ${numOrDash(r.lengthFt)} ft × width ${numOrDash(r.widthFt)} ft | surface: ${textOrDash(r.surface)} | lighted: ${r.lighted ? 'yes' : 'no'} | closed: ${r.closed ? 'yes' : 'no'}`;
 }
 
-/** Per-end headings, displaced thresholds, and centers next to their designators. */
+/** Runway-end measurements followed by the surface categories for this runway. */
 export function renderRunwayEnds(r: RunwayOutput): string {
   const feet = (ft: number | null) => (ft == null ? '—' : `${ft} ft`);
   const degrees = (deg: number | null) => (deg == null ? '—' : `${deg}°`);
   const le = textOrDash(r.leIdent);
   const he = textOrDash(r.heIdent);
-  return `headings (true): ${le} ${numOrDash(r.leHeadingDegT)}° / ${he} ${numOrDash(r.heHeadingDegT)}° | displaced threshold: ${le} ${feet(r.leDisplacedThresholdFt)} / ${he} ${feet(r.heDisplacedThresholdFt)} | end centers (lat, lon, elevation MSL): ${le} ${degrees(r.leLatitudeDeg)}, ${degrees(r.leLongitudeDeg)}, ${feet(r.leElevationFt)} / ${he} ${degrees(r.heLatitudeDeg)}, ${degrees(r.heLongitudeDeg)}, ${feet(r.heElevationFt)}`;
+  return `headings (true): ${le} ${numOrDash(r.leHeadingDegT)}° / ${he} ${numOrDash(r.heHeadingDegT)}° | displaced threshold: ${le} ${feet(r.leDisplacedThresholdFt)} / ${he} ${feet(r.heDisplacedThresholdFt)} | end centers (lat, lon, elevation MSL): ${le} ${degrees(r.leLatitudeDeg)}, ${degrees(r.leLongitudeDeg)}, ${feet(r.leElevationFt)} / ${he} ${degrees(r.heLatitudeDeg)}, ${degrees(r.heLongitudeDeg)}, ${feet(r.heElevationFt)} | surface classes: ${r.surfaceClasses.join(', ') || 'unclassified'}`;
 }
 
 type NavaidOutput = z.infer<typeof NavaidSchema>;

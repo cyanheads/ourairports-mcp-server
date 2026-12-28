@@ -24,6 +24,32 @@ const { searchAirportsTool } = await import(
 const { searchRunwaysTool } = await import('@/mcp-server/tools/definitions/search-runways.tool.js');
 
 describe('definition smoke coverage', () => {
+  it('distinguishes full runway length from usable distances in the tool catalog', () => {
+    expect(getAirportTool.description).toMatch(
+      /displaced thresholds and overruns.*usable takeoff or landing distance/i,
+    );
+  });
+
+  it('keeps runway surface classes independent across tool and resource calls', async () => {
+    const detail = await getAirportTool.handler(
+      getAirportTool.input.parse({ code: 'KSEA' }),
+      createMockContext({ errors: getAirportTool.errors }),
+    );
+    expect(detail.runways[0]?.surfaceClasses).toEqual(['concrete']);
+    detail.runways[0]?.surfaceClasses.pop();
+    const results = await searchRunwaysTool.handler(
+      searchRunwaysTool.input.parse({ airport_code: 'KSEA', radius_km: 1 }),
+      createMockContext({ errors: searchRunwaysTool.errors }),
+    );
+    expect(results.runways[0]?.runway.surfaceClasses).toEqual(['concrete']);
+    results.runways[0]?.runway.surfaceClasses.pop();
+    const resource = await airportResource.handler(
+      airportResource.params!.parse({ code: 'KSEA' }),
+      createMockContext({ errors: airportResource.errors, uri: new URL('airport://KSEA') }),
+    );
+    expect(resource.runways[0]?.surfaceClasses).toEqual(['concrete']);
+  });
+
   it('executes every shipped tool and resource definition', async () => {
     const searchAirports = await searchAirportsTool.handler(
       searchAirportsTool.input.parse({ query: 'seattle' }),
@@ -39,7 +65,7 @@ describe('definition smoke coverage', () => {
     );
     const findAirports = await findAirportsTool.handler(
       findAirportsTool.input.parse({ latitude: 47.45, longitude: -122.31 }),
-      createMockContext(),
+      createMockContext({ errors: findAirportsTool.errors }),
     );
     const findNavaids = await findNavaidsTool.handler(
       findNavaidsTool.input.parse({ airport_code: 'KSEA' }),

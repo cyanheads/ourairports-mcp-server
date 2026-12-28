@@ -16,6 +16,37 @@ import { FIXTURE_DATA_DIR, loadFixtureService } from '../fixtures/load.js';
 const svc = await loadFixtureService();
 
 describe('bounded search selection', () => {
+  it('applies class and substring filters together before counting airports and paging', () => {
+    const filters = {
+      includeClosedAirports: false,
+      includeClosedRunways: false,
+      surface: ['on', 'sp'],
+      surfaceClass: ['asphalt', 'concrete'],
+      region: 'US-WA',
+      limit: 1,
+    } as const;
+    for (const ordering of [{}, { sort: 'length_desc' }] as const) {
+      for (const offset of [0, 1, 2, 3, 99]) {
+        const result = svc.searchRunways({ ...filters, ...ordering, offset });
+        expect(result).toMatchObject({ totalMatched: 3, airportCount: 2 });
+        const ids = 'sort' in ordering ? [244323, 700100, 244324] : [244323, 244324, 700100];
+        expect(result.matches.map(({ runway }) => runway.id)).toEqual(
+          ids.slice(offset, offset + 1),
+        );
+      }
+    }
+    expect(svc.searchRunways({ ...filters, surfaceClass: ['grass'] })).toEqual({
+      matches: [],
+      totalMatched: 0,
+      airportCount: 0,
+    });
+    expect(svc.searchRunways({ ...filters, surfaceClass: ['concrete'] })).toMatchObject({
+      matches: [{ runway: { surface: 'CON', surfaceClasses: ['concrete'] } }],
+      totalMatched: 1,
+      airportCount: 1,
+    });
+  });
+
   it('breaks equal runway lengths by the default order before slicing the page', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ourairports-runway-ties-'));
     try {
@@ -220,7 +251,7 @@ describe('bounded search selection', () => {
     expect(search(1).matches[0]?.distanceKm).toBeCloseTo(9.02, 1);
     expect(search(1).matches[0]?.bearingDeg).toBeCloseTo(183.34, 0);
     expect(search(2).matches[0]?.distanceKm).toBe(search(1).matches[0]?.distanceKm);
-    expect(search(3)).toEqual({ matches: [], totalMatched: 3 });
+    expect(search(3)).toEqual({ matches: [], totalMatched: 3, airportCount: 2 });
     expect(
       svc.searchRunways({ ...filters, spatial: { ...filters.spatial, radiusKm: 9 } }),
     ).toMatchObject({

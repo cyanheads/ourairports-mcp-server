@@ -810,6 +810,52 @@ describe('search tokenizer folds Latin letters NFKD leaves whole', () => {
   });
 });
 
+describe('airport query interpretations', () => {
+  const extra = withExtraAirports([
+    "991001,XAP,medium_airport,Fa'a'ā,34,109,100,AS,CN,CN-61,,yes,,,,,,",
+    '991002,XFA,large_airport,Far West,34,109,100,AS,CN,CN-61,,yes,,,,,,',
+    '991003,FAA1,small_airport,Fa Abbe,34,109,100,AS,CN,CN-61,,no,,,,,,',
+    '991004,FAA2,small_airport,Faaa Hill,34,109,100,AS,CN,CN-61,,no,,,,,,',
+    "991005,XDX,medium_airport,D'Älve U\u0308ber,34,109,100,AS,CN,CN-61,,no,,,,,,",
+    '991006,NZA,small_airport,Wallow Airstrip,34,109,100,AS,CN,CN-61,Kaitaia,no,,,,,,',
+    '991007,HKA,heliport,Kai WA Heliport,34,109,100,AS,CN,CN-61,,no,,,,,,',
+    '991008,ANI,medium_airport,Arid,34,109,100,AS,CN,CN-61,,no,THE,,,,,,',
+    '991009,ANL,small_airport,Arid,34,109,100,AS,CN,CN-61,,no,,,THE,THE,,,',
+    '991010,THE,closed,Arid,34,109,100,AS,CN,CN-61,,no,,,,,,',
+    '991011,KDLS,medium_airport,Dalles,45,-121,100,NA,US,US-WA,,no,,,,,,',
+  ]);
+
+  it('keeps internal articles while allowing full joined and independent split matches', () => {
+    for (const query of ["Fa'a'ā", 'Faʼa‘ā']) {
+      expect(extra.idents(query)).toEqual(['XAP', 'BR-0110', 'FAA2', 'FAA1', 'BR-2199']);
+    }
+    expect(extra.idents('the FaʻA’A China')).toEqual(['XAP', 'FAA2', 'FAA1']);
+    expect(extra.idents('Faaa')).toEqual(['XAP', 'FAA2']);
+  });
+
+  it.each(['Daelve Ueber', 'D’Aelve Uber', 'Dalve Ueb', 'D Alve Über'])(
+    'keeps spelling positions in %s',
+    (query) => {
+      expect(extra.idents(query)).toEqual(['XDX']);
+    },
+  );
+
+  it('preserves open ranking when a code-like word adds no matches', () => {
+    expect(extra.idents('Kai WA')).toEqual(['NZA', 'HKA']);
+  });
+
+  it('counts a closed ident and shared ICAO, GPS and local holders only once each', () => {
+    expect(extra.search('THE')).toMatchObject({
+      airports: [{ ident: 'ANI' }, { ident: 'ANL' }],
+      totalMatched: 2,
+      closedMatchCount: 1,
+    });
+    expect(extra.idents('the Dalles')).toEqual(['KDLS']);
+    expect(extra.idents('Dalles')).toEqual(['KDLS']);
+    expect(extra.idents('The US')).not.toContain('KSEA');
+  });
+});
+
 describe('country/region enrichment', () => {
   it('resolves country and region names', () => {
     expect(svc.country('US')?.name).toBe('United States');

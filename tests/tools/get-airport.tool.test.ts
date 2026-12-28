@@ -11,9 +11,16 @@ import {
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it, vi } from 'vitest';
-import { loadFixtureService } from '../fixtures/load.js';
+import { loadExtendedAirportFixture } from '../fixtures/load.js';
 
-const svc = await loadFixtureService();
+const { service: svc, cleanup } = await loadExtendedAirportFixture([
+  '987601,ORIGIN,small_airport,"John F.\n*Test* & [abc]",0,0,,NA,US,US-WA,,no,UNIQ,,,,,,',
+  '987602,ANTIPODE,small_airport,Opposite,0,180,,NA,US,US-WA,,no,,,,,,,',
+  '987603,DATEWEST,small_airport,West,0,-180,,NA,US,US-WA,,no,,,,,,,',
+  '987604,NEAR,small_airport,Nearby,0,0.000001,,NA,US,US-WA,,no,,,,,,,',
+  '987605,NORTH,small_airport,North Pole,90,140,,NA,US,US-WA,,no,,,,,,,',
+]);
+await cleanup();
 vi.mock('@/services/airport-data/airport-data-service.js', async (orig) => {
   const actual = await orig<typeof import('@/services/airport-data/airport-data-service.js')>();
   return { ...actual, getAirportDataService: () => svc };
@@ -32,6 +39,131 @@ async function call(code: string, include?: ('runways' | 'frequencies')[]) {
 }
 
 describe('getAirportTool', () => {
+  it('keeps destination selection independent of an empty include list', async () => {
+    const result = await runToolContract(getAirportTool, { code: ' JFK ', include: [] });
+    expect(result.structuredContent).toMatchObject({
+      airport: { ident: 'KJFK' },
+      resolutionNote: 'Resolved via iata_code.',
+      included: [],
+      frequencies: [],
+      runways: [],
+    });
+    expect(JSON.stringify(result.content)).toContain('John F Kennedy International Airport');
+  });
+
+  it('reports a true initial bearing from the origin and preserves the destination projection', async () => {
+    const result = await runToolContract(getAirportTool, {
+      code: ' JFK ',
+      distance_from: ' sea ',
+      include: [],
+    });
+    expect(result.structuredContent).toMatchObject({
+      airport: { ident: 'KJFK' },
+      distanceFrom: {
+        ident: 'KSEA',
+        name: 'Seattle Tacoma International Airport',
+        resolutionNote: 'Resolved via iata_code.',
+        distanceKm: 3886.64,
+        bearingDeg: 83,
+      },
+      included: [],
+      frequencies: [],
+      runways: [],
+    });
+    const text = result.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n');
+    expect(text).toContain('Seattle Tacoma International Airport (KSEA)');
+    expect(text).toContain('3886.64 km');
+    expect(text).toContain('83° true');
+    expect(text).toContain('**Origin resolution:** Resolved via iata');
+    expect(text).toContain('**Included:** none');
+  });
+
+  it('separates the notes when both codes have other holders', async () => {
+    const result = await runToolContract(getAirportTool, { code: 'GIG', distance_from: ' hbi ' });
+    expect(result.structuredContent).toMatchObject({
+      airport: { ident: 'GIG' },
+      resolutionNote: expect.stringContaining('SBGL'),
+      distanceFrom: {
+        ident: 'AR-0572',
+        resolutionNote: expect.stringContaining('AYHH (PG, local_code), KHBI (US, local_code)'),
+      },
+    });
+    const text = JSON.stringify(result.content);
+    for (const ident of ['SBGL', 'AYHH', 'KHBI']) expect(text).toContain(ident);
+  });
+
+  it.each([
+    ['ORIGIN', 'ANTIPODE', 20015.11, null],
+    ['ANTIPODE', 'DATEWEST', 0, null],
+    ['ORIGIN', 'NEAR', 0, 90],
+    ['NEAR', 'ANTIPODE', 20015.11, 90],
+    ['NORTH', 'ORIGIN', 10007.56, null],
+  ] as const)(
+    'uses unrounded geometry for %s to %s',
+    async (distance_from, code, distanceKm, bearingDeg) => {
+      const result = await runToolContract(getAirportTool, { code, distance_from });
+      expect(result.structuredContent).toMatchObject({ distanceFrom: { distanceKm, bearingDeg } });
+      expect(JSON.stringify(result.content)).toContain(
+        bearingDeg === null ? 'bearing undefined' : '90° true',
+      );
+    },
+  );
+
+  it('escapes the origin independently and retains the ICAO resolution with a destination alias', async () => {
+    const tool: Parameters<typeof runToolContract>[0] = getAirportTool;
+    const result = await runToolContract(tool, {
+      airportIdent: ' sea ',
+      distance_from: ' uniq ',
+      include: ['runways'],
+    });
+    expect(result.structuredContent).toMatchObject({
+      airport: { ident: 'KSEA' },
+      distanceFrom: {
+        name: 'John F.\n*Test* & [abc]',
+        resolutionNote: 'Resolved via icao_code.',
+      },
+      frequencies: [],
+      included: ['runways'],
+    });
+    const text = result.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n');
+    expect(text).toContain('John F.\\\n\\*Test\\* & \\[abc\\] (ORIGIN)');
+    expect(text).toContain('16L');
+  });
+
+  it('distinguishes a coincident origin from an omitted origin', async () => {
+    const same = await runToolContract(getAirportTool, { code: 'KSEA', distance_from: 'SEA' });
+    expect(same.structuredContent).toMatchObject({
+      distanceFrom: { distanceKm: 0, bearingDeg: null },
+    });
+    expect(JSON.stringify(same.content)).toContain('0 km');
+    expect(JSON.stringify(same.content)).toContain('bearing undefined');
+    const absent = await call('KSEA');
+    expect(absent.structured.distanceFrom).toBeNull();
+    expect(absent.text).not.toContain('Origin resolution');
+    const blank = await runToolContract(getAirportTool, { code: 'KSEA', distance_from: '' });
+    expect(blank.structuredContent).toEqual(absent.structured);
+  });
+
+  it.each([
+    ['KSEA', ' NONE ', 'unknown_code', 'distance_from "NONE"'],
+    ['NONE', 'KSEA', 'unknown_code', 'code "NONE"'],
+    ['NONE', 'BAD', 'unknown_code', 'code "NONE"'],
+    ['KSEA', ' ', 'invalid_arguments', 'distance_from'],
+  ])('identifies the failed code in %s from %s', async (code, distance_from, reason, field) => {
+    const result = await runToolContract(getAirportTool, { code, distance_from });
+    expect(result.structuredContent).toMatchObject({
+      error: { message: expect.stringContaining(field), data: { reason } },
+    });
+    const text = result.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n');
+    expect(text).toContain(field);
+    if (reason === 'unknown_code') {
+      const hint =
+        'Try ourairports_search_airports with a partial name or municipality to discover the correct code.';
+      expect(result.structuredContent).toMatchObject({ error: { data: { recovery: { hint } } } });
+      expect(text).toContain(hint);
+    }
+  });
+
   it('resolves by IATA with inline runways and frequencies', async () => {
     const ctx = createMockContext();
     const input = getAirportTool.input.parse({ code: 'SEA' });

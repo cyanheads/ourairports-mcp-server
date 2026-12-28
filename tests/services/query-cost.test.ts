@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AirportDataService } from '@/services/airport-data/airport-data-service.js';
+import { tokenizeSearchText } from '@/services/airport-data/airport-search-text.js';
 import { FIXTURE_DATA_DIR, loadFixtureService } from '../fixtures/load.js';
 
 describe('airport search query terms', () => {
@@ -57,6 +58,12 @@ describe('airport search query terms', () => {
       totalMatched: 0,
       noSearchableTerms: true,
     });
+  });
+
+  it('preserves canonical order and native marks across word and composition boundaries', () => {
+    const word = `${'ت'.repeat(63)}𐐨${'\u0301\u0323\u0300'.repeat(40)}\u034f\u0300\u0323`;
+    const expected = `${'ت'.repeat(63)}𐐨${'\u0323'.repeat(40)}${'\u0301\u0300'.repeat(40)}\u034f\u0323\u0300`;
+    expect(tokenizeSearchText(word).split).toEqual([expected]);
   });
 });
 
@@ -131,6 +138,7 @@ describe('airport search query cost', () => {
   }
 
   const cases = [
+    { name: 'Unicode', build: (size: number) => `alpha${'\u0301\u0323'.repeat(size / 2)} field` },
     { name: 'one line ending in a break', build: (size: number) => words(' ', size, '\nfield') },
     { name: 'line breaks throughout', build: (size: number) => words('\r\n', size, 'field') },
     {

@@ -1,5 +1,5 @@
 /**
- * @fileoverview Navigation aids by coordinate, associated airport, exact ident, or geography.
+ * @fileoverview Navigation aids by coordinate, associated airport, exact ident, name, or geography.
  * Every mode reports filtered totals and stable offset continuation.
  * @module src/mcp-server/tools/definitions/find-navaids.tool
  */
@@ -23,6 +23,7 @@ import {
   textOrDash,
   toNavaid,
 } from './_schemas.js';
+import { typeFilter, typeLabel } from './type-filter.js';
 
 const limitPolicy = pageLimit(50);
 
@@ -35,7 +36,7 @@ const located = (distanceKm: number, bearing: number) => ({
 export const findNavaidsTool = tool('ourairports_find_navaids', {
   title: 'Find Navaids',
   description:
-    "Find navigation aids (VOR, VOR-DME, DME, NDB, NDB-DME, TACAN, VORTAC) in exactly one mode. Use latitude and longitude for proximity, airport_code for an associated airport, ident for every exact navaid-code holder, or geography alone. Filter any mode by the navaid's country and the associated airport's region independently, or use one or both filters alone for geography mode. Coordinate mode ranks nearest first. Other modes use dataset order. Coordinate and airport modes apply radius_km and report distance (km) and bearing (degrees true) from the query or airport reference point. Omit radius_km in airport mode for all associations. frequencyKhz covers every type. frequencyMhz gives the VHF or paired-VHF frequency and is null for NDB and NDB-DME. Each aid includes DME pairing and recorded transmitter position and elevation, usage, power, and magnetic variation. totalCount counts matches before paging. Pass nextOffset as offset with the same query to continue. No matches return an empty list. An unknown airport_code is an error. Shared airport codes carry a resolutionNote naming other holders. OurAirports is community-edited — not authoritative for flight operations.",
+    "Find navigation aids (VOR, VOR-DME, DME, NDB, NDB-DME, TACAN, VORTAC) in exactly one mode. Use latitude and longitude for proximity, airport_code for an associated airport, ident for every exact navaid-code holder, name for navaid word prefixes, or geography alone. Filter any mode by the navaid's country and the associated airport's region independently, or use one or both filters alone for geography mode. Coordinate mode ranks nearest first. Name mode puts whole names first. Otherwise results follow dataset order. Coordinate and airport modes apply radius_km and report distance (km) and bearing (degrees true) from the query or airport reference point. Omit radius_km in airport mode for all associations. frequencyKhz covers every type. frequencyMhz gives the VHF or paired-VHF frequency and is null for NDB and NDB-DME. Each aid includes DME pairing and recorded transmitter position and elevation, usage, power, and magnetic variation. totalCount counts matches before paging. Pass nextOffset as offset with the same query to continue. No matches return an empty list. An unknown airport_code is an error. Shared airport codes carry a resolutionNote naming other holders. OurAirports is community-edited — not authoritative for flight operations.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   errors: [
@@ -44,7 +45,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'Coordinates are incomplete, multiple query modes were supplied, or no query mode was supplied.',
       recovery:
-        'Choose exactly one mode. Supply latitude and longitude, airport_code for associated navaids, or ident for an exact navaid code. To list by geography alone, supply country, region, or both.',
+        'Choose exactly one mode. Supply latitude and longitude, airport_code for associated navaids, ident for an exact navaid code, or name for navaid word prefixes. To list by geography alone, supply country, region, or both.',
     },
     {
       reason: 'unknown_code',
@@ -82,7 +83,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       .max(90)
       .optional()
       .describe(
-        'Coordinate mode: query point latitude (−90 to 90). Provide with longitude; mutually exclusive with airport_code and ident.',
+        'Coordinate mode: query point latitude (−90 to 90). Provide with longitude; mutually exclusive with airport_code, ident, and name.',
       ),
     longitude: z
       .number()
@@ -96,7 +97,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       .max(MAX_RADIUS_KM)
       .optional()
       .describe(
-        `Search radius in kilometers (1–${MAX_RADIUS_KM}). Coordinate mode defaults to 100 km. Airport mode filters from the airport reference point when supplied. Ident and geography modes report an ignored radius.`,
+        `Search radius in kilometers (1–${MAX_RADIUS_KM}). Coordinate mode defaults to 100 km. Airport mode filters from the airport reference point when supplied. Ident, name, and geography modes report an ignored radius.`,
       ),
     airport_code: z
       .string()
@@ -104,7 +105,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       .min(1)
       .optional()
       .describe(
-        'Airport mode: any airport code (IATA/ICAO/GPS/local/ident); returns the navaids serving that airport. Case-insensitive; surrounding whitespace is ignored. Mutually exclusive with latitude/longitude and ident.',
+        'Airport mode: any airport code (IATA/ICAO/GPS/local/ident); returns the navaids serving that airport. Case-insensitive; surrounding whitespace is ignored. Mutually exclusive with latitude/longitude, ident, and name.',
       ),
     ident: z
       .string()
@@ -112,12 +113,20 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       .min(1)
       .optional()
       .describe(
-        'Ident mode: exact navaid ident, case-insensitive with surrounding whitespace ignored. Returns all holders, including navaids with no associated airport. Mutually exclusive with coordinates and airport_code.',
+        'Ident mode: exact navaid ident, case-insensitive with surrounding whitespace ignored. Returns all holders, including navaids with no associated airport. Mutually exclusive with coordinates, airport_code, and name.',
       ),
-    type: z
-      .enum(NAVAID_TYPES)
+    name: z
+      .union([
+        z.literal(''),
+        z.string().trim().min(1).describe('A nonblank navaid name or prefix.'),
+      ])
       .optional()
-      .describe('Restrict to one navaid type: NDB, VOR-DME, VORTAC, TACAN, VOR, DME, or NDB-DME.'),
+      .describe(
+        'Name mode: every word must start a navaid name word, in any order. Ignores case and Latin accents. Whole normalized names rank first. Exclusive with coordinates, airport_code and ident. An empty string is unset. Whitespace alone is invalid.',
+      ),
+    type: typeFilter(NAVAID_TYPES).describe(
+      'One navaid type or a nonempty list. Match any selected type.',
+    ),
     limit: limitPolicy.schema,
     offset: z
       .number()
@@ -131,7 +140,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
 
   output: z.object({
     mode: z
-      .enum(['coordinate', 'airport', 'ident', 'geography'])
+      .enum(['coordinate', 'airport', 'ident', 'name', 'geography'])
       .describe('Which query mode was used.'),
     airportIdent: z
       .string()
@@ -144,19 +153,21 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
             .number()
             .nullable()
             .describe(
-              'Great-circle distance in km from the query point or airport reference point, null in ident and geography modes.',
+              'Great-circle distance in km from the query point or airport reference point, null in ident, name, and geography modes.',
             ),
           bearingDeg: z
             .number()
             .nullable()
             .describe(
-              'Initial bearing in degrees true from the query point or airport reference point, null in ident and geography modes.',
+              'Initial bearing in degrees true from the query point or airport reference point, null in ident, name, and geography modes.',
             ),
         }).describe(
           'A navaid with its frequency (kHz, plus MHz where the type has a VHF frequency), type, position, DME pairing and recorded transmitter position, service volume, power, magnetic variation, and — in coordinate and airport modes — distance and bearing from the query point or airport reference point.',
         ),
       )
-      .describe('Matching navaids. Nearest-first in coordinate mode, dataset order otherwise.'),
+      .describe(
+        'Matching navaids. Nearest-first in coordinate mode, whole names first in name mode, dataset order otherwise.',
+      ),
   }),
 
   enrichment: {
@@ -186,7 +197,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       .string()
       .optional()
       .describe(
-        'Radius handling, unknown-region exclusions, limit clamping, continuation, past-end guidance, or an explanation of an empty match set.',
+        'Radius handling, geography exclusions, limit clamping, continuation, past-end guidance, or an explanation of an empty match set.',
       ),
     resolutionNote: z
       .string()
@@ -218,18 +229,24 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       const missing = input.latitude !== undefined ? 'longitude' : 'latitude';
       throw ctx.fail(
         'mode_conflict',
-        `${supplied} was supplied without ${missing}.${hasAirport ? ' airport_code cannot be combined with coordinates.' : ''}${hasIdent ? ' ident cannot be combined with coordinates.' : ''}`,
+        `${supplied} was supplied without ${missing}.${hasAirport ? ' airport_code cannot be combined with coordinates.' : ''}${hasIdent ? ' ident cannot be combined with coordinates.' : ''}${input.name ? ' name cannot be combined with coordinates.' : ''}`,
       );
     }
     const modes = Number(hasAirport) + Number(hasCoord) + Number(hasIdent);
-    if (modes > 1 || (!modes && !input.country && !input.region)) {
+    if (input.name && modes) {
+      throw ctx.fail(
+        'mode_conflict',
+        'name cannot be combined with coordinates, airport_code or ident.',
+      );
+    }
+    if (modes > 1 || (!modes && !input.name && !input.country && !input.region)) {
       throw ctx.fail(
         'mode_conflict',
         hasIdent
           ? 'ident cannot be combined with airport_code or latitude/longitude.'
           : hasAirport
             ? 'Both latitude/longitude and airport_code were supplied.'
-            : 'Supply latitude/longitude, airport_code, or ident. For geography mode, supply country or region or both.',
+            : 'Supply latitude/longitude, airport_code, ident, or name. For geography mode, supply country or region or both.',
       );
     }
 
@@ -241,6 +258,8 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       throw ctx.fail('unknown_region', `Unknown region code "${input.region}".`);
     const facets = { ...(country && { country }), ...(region && { region }) };
     const geography = country || region ? facets : undefined;
+    const canDropType =
+      typeof input.type === 'string' || (input.type && input.type.length < NAVAID_TYPES.length);
     const { limit, notice } = limitPolicy.resolve(input.limit, ctx);
     const finish = <T extends { navaids: unknown[] }>(
       result: T,
@@ -257,7 +276,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       }
       if (missingRegionCount) {
         notices.push(
-          `Excluded ${missingRegionCount} ${country || region?.isoCountry} navaid${missingRegionCount === 1 ? '' : 's'} matching the other filters without a known associated airport region.`,
+          `Excluded ${missingRegionCount} ${country || region?.isoCountry} navaid${missingRegionCount === 1 ? '' : 's'}${input.type ? ` of type ${typeLabel(input.type)}` : ''} matching the other filters without a known associated airport region.`,
         );
       }
       ctx.enrich.total(total);
@@ -278,7 +297,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
         const labels = [
           country && `country=${country}`,
           region && `region=${region.code}`,
-          input.type && `type=${input.type}`,
+          input.type && `type=${typeLabel(input.type)}`,
         ];
         notices.push(`Filters: ${labels.filter(Boolean).join(', ')}.`);
       }
@@ -300,7 +319,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       );
       const recovery = [
         radiusKm < MAX_RADIUS_KM ? `Widen radius_km (max ${MAX_RADIUS_KM})` : null,
-        input.type ? 'drop the type filter' : null,
+        canDropType ? 'drop the type filter' : null,
         geography ? 'check country and region' : null,
       ]
         .filter(Boolean)
@@ -315,17 +334,37 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
           })),
         },
         page,
-        `No ${geography ? 'matching ' : ''}navaids within ${radiusKm} km of ${input.latitude}, ${input.longitude}${input.type ? ` of type ${input.type}` : ''}.${recovery ? ` ${recovery} and retry.` : ' The search already covers the globe.'}`,
+        `No ${geography ? 'matching ' : ''}navaids within ${radiusKm} km of ${input.latitude}, ${input.longitude}${input.type ? ` of type ${typeLabel(input.type)}` : ''}.${recovery ? ` ${recovery} and retry.` : ' The search already covers the globe.'}`,
       );
     }
 
     if (input.airport_code === undefined) {
-      const page = input.ident
-        ? svc.navaidsByIdent(input.ident, input.type, limit, input.offset, geography)
-        : svc.navaidsByGeography(facets, input.type, limit, input.offset);
+      let mode: 'ident' | 'name' | 'geography';
+      let page: NavaidPage;
+      let emptyNotice: string;
+      if (input.ident) {
+        mode = 'ident';
+        page = svc.navaidsByIdent(input.ident, input.type, limit, input.offset, geography);
+        const suggestName =
+          page.totalMatched === 0 &&
+          svc.navaidsByName(input.ident, input.type, 1, 0, geography).totalMatched > 0;
+        const hint = suggestName
+          ? 'Try name instead of ident with offset 0 to see matching navaid names.'
+          : `Verify the navaid ident${canDropType ? ' or drop the type filter' : ''}; use airport_code only for an airport identifier.`;
+        emptyNotice = `No navaids matched ident "${input.ident}"${input.type ? ` of type ${typeLabel(input.type)}` : ''}${geography ? ' with these filters' : ''}. ${hint}`;
+      } else if (input.name) {
+        mode = 'name';
+        page = svc.navaidsByName(input.name, input.type, limit, input.offset, geography);
+        emptyNotice = `No navaids matched name "${input.name}"${input.type ? ` of type ${typeLabel(input.type)}` : ''}${geography ? ' with these filters' : ''}. Try a word or prefix from the navaid name${canDropType || geography ? ' or remove filters' : ''}.`;
+      } else {
+        mode = 'geography';
+        page = svc.navaidsByGeography(facets, input.type, limit, input.offset);
+        emptyNotice =
+          'No navaids matched these filters. Check the navaid country and associated airport region.';
+      }
       return finish(
         {
-          mode: input.ident ? ('ident' as const) : ('geography' as const),
+          mode,
           airportIdent: null,
           navaids: page.navaids.map((n) => ({
             ...toNavaid(n),
@@ -334,12 +373,10 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
           })),
         },
         page,
-        input.ident
-          ? `No navaids matched ident "${input.ident}"${input.type ? ` of type ${input.type}` : ''}${geography ? ' with these filters' : ''}. Verify the navaid ident${input.type ? ' or drop the type filter' : ''}; use airport_code only for an airport identifier.`
-          : 'No navaids matched these filters. Check the navaid country and associated airport region.',
+        emptyNotice,
         input.radius_km === undefined
           ? undefined
-          : `${input.ident ? 'Ident' : 'Geography'} mode ignored radius_km.`,
+          : `${mode.charAt(0).toUpperCase()}${mode.slice(1)} mode ignored radius_km.`,
       );
     }
 
@@ -363,7 +400,7 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
     const area =
       radiusKm === undefined ? undefined : { latitudeDeg: lat, longitudeDeg: lon, radiusKm };
     const page = svc.navaidsForAirport(ident, input.type, limit, input.offset, area, geography);
-    const typeLabel = input.type ? ` of type ${input.type}` : '';
+    const typeSuffix = input.type ? ` of type ${typeLabel(input.type)}` : '';
     return finish(
       {
         mode: 'airport' as const,
@@ -380,8 +417,8 @@ export const findNavaidsTool = tool('ourairports_find_navaids', {
       geography
         ? `No associated navaids matched these filters for ${ident}${radiusKm === undefined ? '' : ` within ${radiusKm} km of the airport reference point`}. Check the navaid country and associated airport region.`
         : radiusKm === undefined
-          ? `Airport ${ident} was found but has no associated navaids${typeLabel} in the dataset. Many small fields have none; try coordinate mode around ${lat}, ${lon} to find nearby enroute navaids.`
-          : `No associated navaids${typeLabel} within ${radiusKm} km of the ${ident} reference point. Widen or omit radius_km, or try coordinate mode to include navaids without this association.`,
+          ? `Airport ${ident} was found but has no associated navaids${typeSuffix} in the dataset. Many small fields have none; try coordinate mode around ${lat}, ${lon} to find nearby enroute navaids.`
+          : `No associated navaids${typeSuffix} within ${radiusKm} km of the ${ident} reference point. Widen or omit radius_km, or try coordinate mode to include navaids without this association.`,
       radiusKm !== undefined && page.totalMatched > 0
         ? `Filtered to within ${radiusKm} km of the ${ident} reference point.`
         : undefined,

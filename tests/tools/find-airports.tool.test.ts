@@ -8,7 +8,11 @@
 
 import type { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import {
+  createMockContext as createBaseContext,
+  getEnrichment,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { loadFixtureService } from '../fixtures/load.js';
 
@@ -33,8 +37,29 @@ vi.mock('@/config/server-config.js', async (orig) => {
 });
 
 const { findAirportsTool } = await import('@/mcp-server/tools/definitions/find-airports.tool.js');
+const createMockContext = () => createBaseContext({ errors: findAirportsTool.errors });
 
 describe('findAirportsTool', () => {
+  it('requires an origin even with filters and an empty code', async () => {
+    const result = await runToolContract(findAirportsTool, { airport_code: '', type: 'closed' });
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'mode_conflict' } },
+    });
+    expect(JSON.stringify(result.content)).toContain('airport_code');
+  });
+
+  it('allows a closed origin but applies the closed filter to the results', async () => {
+    const query = { airport_code: 'CLOSEDX', radius_km: 1 };
+    const hidden = await runToolContract(findAirportsTool, query);
+    expect(hidden.structuredContent).toMatchObject({ airports: [], totalCount: 0 });
+    expect(JSON.stringify(hidden.content)).toContain('47.5, -122.4');
+    const visible = await runToolContract(findAirportsTool, { ...query, include_closed: true });
+    expect(visible.structuredContent).toMatchObject({
+      airports: [{ airport: { ident: 'CLOSEDX' }, distanceKm: 0 }],
+    });
+    expect(JSON.stringify(visible.content)).toContain('Old Closed Field');
+  });
+
   it('ranks nearest-first with distance and bearing', async () => {
     const ctx = createMockContext();
     const result = await findAirportsTool.handler(

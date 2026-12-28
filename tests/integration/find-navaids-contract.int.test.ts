@@ -30,6 +30,15 @@ async function loadNavaidFixture() {
         '99001,,ALT,Alternate,NDB,350,0,0,,CA,,,,,,,,,,SEA',
         '99002,,XKO,Unassociated,NDB,350,0,0,,XK,,,,,,,,,,',
         '99003,,UNK,Missing country,NDB,350,0,0,,,,,,,,,,,,KDET',
+        '99004,,HP,Hpapun,NDB,350,0,0,,MM,,,,,,,,,,',
+        '99005,,PA,Hpa An,NDB,350,0,0,,MM,,,,,,,,,,',
+        '99006,,IND,दिल्ली,NDB,350,0,0,,IN,,,,,,,,,,',
+        '99007,,OH,Chicago O’Hare,NDB,350,0,0,,MX,,,,,,,,,,',
+        '99008,,BP,Beach Point,NDB,350,0,0,,CA,,,,,,,,,,KDET',
+        '99009,,B1,Béach,VOR,113000,0,0,,CA,,,,,,,,,,KDET',
+        '99010,,B2,Beach,NDB,350,0,0,,CA,,,,,,,,,,KDET',
+        '99011,,B3,Beach North,NDB,350,0,0,,CA,,,,,,,,,,',
+        '99012,,B4,Beach South,DME,113000,0,0,,CA,,,,,,,,,,',
       ].join('\n'),
     );
     const service = new AirportDataService(dir);
@@ -196,6 +205,90 @@ it.each([
   expect(JSON.stringify(result.content)).toContain(text);
 });
 
+it('pages whole names before other matches after filtering by type, country and airport region', async () => {
+  const query = {
+    name: ' BEACH ',
+    country: 'CA',
+    region: 'US-MI',
+    type: ['VOR', 'NDB'],
+    limit: 1,
+    radius_km: 1,
+  };
+  for (const [offset, ident] of ['B1', 'B2', 'BP', null].entries()) {
+    const result = await wireCall(findNavaidsTool, { ...query, offset });
+    expect(result.structuredContent).toMatchObject({
+      mode: 'name',
+      airportIdent: null,
+      totalCount: 3,
+      navaids: ident ? [{ ident, distanceKm: null, bearingDeg: null }] : [],
+      notice: expect.stringMatching(/Name mode ignored radius_km.*Excluded 1 CA navaid/),
+    });
+    const text = JSON.stringify(result.content);
+    expect(text).toMatch(/Mode:.+name.*Name mode ignored radius_km.*Excluded 1 CA navaid/);
+    if (ident) expect(text).toContain(ident);
+    else expect(text).toMatch(/offset 3 is past.*country=CA.*region=US-MI/);
+    if (offset < 2)
+      expect(result.structuredContent).toMatchObject({ nextOffset: offset + 1, cap: 1 });
+    else expect(result.structuredContent).not.toHaveProperty('nextOffset');
+  }
+});
+
+it.each([
+  ['Hpa An', 'PA'],
+  ['दिल्ली', 'IND'],
+  ['ohare', 'OH'],
+  ["O'Hare", 'OH'],
+  ['Chicago O’Hare', 'OH'],
+] as const)('preserves significant words and marks in %s', async (name, ident) => {
+  const result = await runToolContract(findNavaidsTool, { name });
+  expect(result.structuredContent).toMatchObject({ totalCount: 1, navaids: [{ ident }] });
+  expect(JSON.stringify(result.content)).toContain(ident);
+});
+
+it.each([
+  [{ name: 'दल्ली' }, 'No navaids matched'],
+  [{ name: 'Missing', country: 'US', region: 'US-MI' }, '1 otherwise matching navaid'],
+  [{ name: '...', country: 'US', limit: 51 }, 'clamped to 50'],
+] as const)('explains an empty name page for %j', async (query, notice) => {
+  const result = await runToolContract(findNavaidsTool, query);
+  expect(result.structuredContent).toMatchObject({
+    mode: 'name',
+    totalCount: 0,
+    navaids: [],
+    notice: expect.stringContaining(notice),
+  });
+  expect(JSON.stringify(result.content)).toContain(notice);
+});
+
+it.each([
+  [{ name: '', country: 'US' }, 'geography'],
+  [{ name: '', ident: 'SEA' }, 'ident'],
+] as const)('treats literal empty name as unset for %j', async (query, mode) => {
+  const result = await runToolContract(findNavaidsTool, query);
+  expect(result.structuredContent).toMatchObject({ mode });
+  expect(JSON.stringify(result.content)).toContain(mode);
+});
+
+it.each([
+  [{ name: '   ', country: 'US' }, 'invalid_arguments', 'name'],
+  [{ name: 'x', airportIdent: 'KSEA' }, 'mode_conflict', 'name cannot'],
+  [{ name: 'x', ident: 'SEA' }, 'mode_conflict', 'name cannot'],
+  [{ name: 'x', latitude: 0, longitude: 0 }, 'mode_conflict', 'name cannot'],
+  [{ name: 'x', longitude: 0 }, 'mode_conflict', 'without latitude'],
+  [{ name: '' }, 'mode_conflict', 'Supply latitude'],
+] as const)('rejects invalid name combinations %j', async (query, reason, detail) => {
+  const result = await wireCall(findNavaidsTool, query);
+  expect(result.structuredContent).toMatchObject({ error: { data: { reason } } });
+  expect(JSON.stringify(result.structuredContent)).toContain(detail);
+  expect(JSON.stringify(result.content)).toContain(detail);
+  if (reason === 'mode_conflict') {
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { recovery: { hint: expect.stringContaining('name') } } },
+    });
+    expect(JSON.stringify(result.content)).toMatch(/Recovery:.*name/);
+  }
+});
+
 it('keeps a navaid ident separate from the airport code of the same spelling', async () => {
   const result = await runToolContract(findNavaidsTool, { ident: ' len ' });
   expect(result.structuredContent).toMatchObject({
@@ -357,7 +450,7 @@ it.each([
 it.each([
   [
     {},
-    'Supply latitude/longitude, airport_code, or ident. For geography mode, supply country or region or both.',
+    'Supply latitude/longitude, airport_code, ident, or name. For geography mode, supply country or region or both.',
   ],
   [
     { latitude: 0, longitude: 0, airport_code: 'KSEA' },
