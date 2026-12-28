@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.4](changelog/0.3.x/0.3.4.md) — 2026-12-27
+
+Search airports by radio frequency, find runways near an airport code and look up navaids by name.
+
 ## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-26
 
 Airport search matches ʻokina and apostrophe spellings. Filter airports and runways by field elevation and navaids by country or associated airport region.
