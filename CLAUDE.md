@@ -13,7 +13,7 @@
 
 ## What This Server Does
 
-Static, offline aviation reference data from the public-domain [OurAirports](https://ourairports.com/) dataset — airports, runways, navaids, radio frequencies. The six source CSVs are bundled into the package (and baked into the Docker image at build time via `scripts/build-data.ts`); the `airport-data` service parses them into in-memory indices once at `setup()`, and every tool is a local query. Zero runtime API: no key, no rate limit, no upstream to retry. The surface is six read-only tools plus the `airport://{code}` resource; no prompts. The architecture rationale (why in-memory indices over MirrorService/DataCanvas, the five-space code resolution, the haversine geo scan) lives in `docs/design.md` — read it before changing the service or adding a tool.
+Static, offline aviation reference data from the public-domain [OurAirports](https://ourairports.com/) dataset — airports, runways, navaids, radio frequencies. The six source CSVs and the airport edit dates (`airport-edits.csv`) are bundled into the package (and baked into the Docker image at build time via `scripts/build-data.ts`); the `airport-data` service parses them into in-memory indices once at `setup()`, and every tool is a local query. Zero runtime API: no key, no rate limit, no upstream to retry. The surface is six read-only tools plus the `airport://{code}` resource; no prompts. The architecture rationale (why in-memory indices over MirrorService/DataCanvas, the five-space code resolution, the haversine geo scan) lives in `docs/design.md` — read it before changing the service or adding a tool.
 
 ---
 
@@ -79,11 +79,7 @@ export const getAirportTool = tool('ourairports_get_airport', {
   handler(input, ctx) {
     const svc = getAirportDataService();
     const resolution = svc.resolveByCode(input.code);
-    if (!resolution) {
-      throw ctx.fail('unknown_code', `No airport found for code "${input.code}".`, {
-        code: input.code,
-      });
-    }
+    if (!resolution) throw ctx.fail('unknown_code', ...unknownCode(svc, 'code', input.code));
     // … hydrate runways/frequencies, enrich country/region names …
   },
 
@@ -91,7 +87,7 @@ export const getAirportTool = tool('ourairports_get_airport', {
 });
 ```
 
-Shared output schemas and domain→output mappers live in `src/mcp-server/tools/definitions/_schemas.ts` so `get_airport`, the `airport://` resource, and the search/find tools render the same fields the same way. `format()` parity is lint-enforced — every field in `output` must appear in the rendered text.
+Shared output schemas, domain→output mappers, the shared-code note and the `unknown_code` message, data and hint live in `src/mcp-server/tools/definitions/_schemas.ts` so `get_airport`, the `airport://` resource, and the search/find tools render the same fields the same way. `format()` parity is lint-enforced — every field in `output` must appear in the rendered text.
 
 ### Resource
 
@@ -109,8 +105,9 @@ export const airportResource = resource('airport://{code}', {
   params: z.object({ code: z.string().min(1).describe('Any airport code. Case-insensitive.') }),
   output: z.object({ /* same shape as ourairports_get_airport */ }),
   handler(params, ctx) {
-    const resolution = getAirportDataService().resolveByCode(params.code);
-    if (!resolution) throw ctx.fail('unknown_code', `No airport found for code "${params.code}".`);
+    const svc = getAirportDataService();
+    const resolution = svc.resolveByCode(params.code);
+    if (!resolution) throw ctx.fail('unknown_code', ...unknownCode(svc, 'code', params.code));
     // … same hydration as the tool …
   },
 });
@@ -132,7 +129,7 @@ import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
 const ServerConfigSchema = z.object({
   dataDir: z
     .string().optional()
-    .describe('Directory holding the six OurAirports CSV files and `snapshot.json`. Defaults to the bundled `data/`.'),
+    .describe('Directory holding the six OurAirports CSV files, `airport-edits.csv` and `snapshot.json`. Defaults to the bundled `data/`.'),
   defaultSearchLimit: z.coerce
     .number().int().min(1).max(100).default(20)
     .describe('Default result cap for search/find tools when the caller omits `limit`.'),
@@ -257,11 +254,18 @@ src/
   services/
     airport-data/
       airport-data-service.ts           # Load-on-setup() index, code resolution, search, geo accessors
-      airport-facets.ts                 # Shared airport filters and type selection
-      airport-search.ts                 # Text and code matching, ranking and paging
-      airport-search-text.ts            # Tokenization and alternate spellings
+      airport-facets.ts                 # Shared airport filters, type selection and place overlap
+      airport-search.ts                 # Text and code matching and paging
+      airport-search-text.ts            # Tokenization, alternate spellings and phrase matching
+      airport-rank.ts                   # The order of airport search results
+      airport-words.ts                  # Words for any airport, optional in a query
       place-suffixes.ts                 # Region and country qualifiers
       runway-surface.ts                 # Raw surface text to search categories
+      likely-frequency.ts               # Probable channel for radio records stored at the wrong scale
+      navaid-type-words.ts              # Type words in navaid names and idents
+      decompose.ts                      # Unicode decomposition for accent folding
+      facet-codes.ts                    # Country and region code shapes
+      ranked-page.ts                    # Bounded best-first page selection
       csv.ts                            # Header-keyed CSV parser
       data-dir.ts                       # Resolves the bundled data/ directory (override-aware)
       geo.ts                            # Haversine distance + bearing
@@ -273,6 +277,8 @@ src/
       airport-frequency.ts              # Radio channel filters and frequency rendering
       search-origin.ts                  # Coordinate or code selection for radius searches
       type-filter.ts                    # Single-value and list selections
+      place-filter.ts                   # Place filters an empty search can drop
+      field-elevation.ts                # Field elevation bounds
       search-airports.tool.ts           # ourairports_search_airports
       search-runways.tool.ts            # ourairports_search_runways
       get-airport.tool.ts               # ourairports_get_airport
@@ -285,7 +291,7 @@ src/
       index.ts                          # allResourceDefinitions barrel
 
 scripts/
-  build-data.ts                         # Build-time fetch of the six OurAirports CSVs + snapshot.json into data/ (--check validates)
+  build-data.ts                         # Build-time fetch of the six OurAirports CSVs, the airport edit dates and snapshot.json into data/ (--check validates)
 data/                                   # Bundled CSVs (gitignored locally; baked into the package + image)
 docs/design.md                          # Architecture rationale — read before changing the service
 ```
@@ -363,7 +369,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | Command | Purpose |
 |:--------|:--------|
 | `bun run build` | Compile TypeScript |
-| `bun run build:data` | Fetch the six OurAirports CSVs from the daily GitHub mirror and bundle them into `data/`. Run before `build` and in the Docker build stage; `--check` verifies already-bundled files without downloading. |
+| `bun run build:data` | Fetch the six OurAirports CSVs from the daily GitHub mirror and the airport edit dates from ourairports.com, and bundle them into `data/`. Run before `build` and in the Docker build stage; `--check` verifies already-bundled files without downloading. |
 | `bun run rebuild` | Clean + build |
 | `bun run clean` | Remove build artifacts |
 | `bun run devcheck` | Lint, format, typecheck source and tests plus scripts via `tsconfig.scripts.json`, check security and changelog sync |

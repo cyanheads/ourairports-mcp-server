@@ -1,6 +1,6 @@
 # ourairports-mcp-server - Directory Structure
 
-Generated on: 2026-12-28 02:51:50
+Generated on: 2026-12-31 10:26:47
 
 ```text
 ourairports-mcp-server/
@@ -164,6 +164,7 @@ ourairports-mcp-server/
 │   │       │   ├── get-airport.tool.ts
 │   │       │   ├── index.ts
 │   │       │   ├── list-countries.tool.ts
+│   │       │   ├── place-filter.ts
 │   │       │   ├── search-airports.tool.ts
 │   │       │   ├── search-origin.ts
 │   │       │   ├── search-runways.tool.ts
@@ -173,13 +174,17 @@ ourairports-mcp-server/
 │   │   └── airport-data/
 │   │       ├── airport-data-service.ts
 │   │       ├── airport-facets.ts
+│   │       ├── airport-rank.ts
 │   │       ├── airport-search-text.ts
 │   │       ├── airport-search.ts
+│   │       ├── airport-words.ts
 │   │       ├── csv.ts
 │   │       ├── data-dir.ts
 │   │       ├── decompose.ts
 │   │       ├── facet-codes.ts
 │   │       ├── geo.ts
+│   │       ├── likely-frequency.ts
+│   │       ├── navaid-type-words.ts
 │   │       ├── place-suffixes.ts
 │   │       ├── ranked-page.ts
 │   │       ├── runway-surface.ts
@@ -191,6 +196,7 @@ ourairports-mcp-server/
 │   │   └── server-config.test.ts
 │   ├── fixtures/
 │   │   ├── data/
+│   │   │   ├── airport-edits.csv
 │   │   │   ├── airport-frequencies.csv
 │   │   │   ├── airports.csv
 │   │   │   ├── countries.csv
@@ -213,11 +219,14 @@ ourairports-mcp-server/
 │   │   └── airport.resource.test.ts
 │   ├── services/
 │   │   ├── airport-data-service.test.ts
+│   │   ├── airport-search.test.ts
 │   │   ├── bounded-search.test.ts
 │   │   ├── build-data.test.ts
 │   │   ├── csv-contract.test.ts
 │   │   ├── data-dir.test.ts
 │   │   ├── facet-codes.test.ts
+│   │   ├── likely-frequency.test.ts
+│   │   ├── navaid-type-words.test.ts
 │   │   ├── query-cost.test.ts
 │   │   ├── runway-measurements.test.ts
 │   │   ├── runway-surface.test.ts
