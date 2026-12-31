@@ -1,10 +1,11 @@
 /**
- * @fileoverview Build-time fetched data must preserve reachable facets and record
- * the mirror snapshot it came from before anything is written; `--check` refuses a
- * bundle without a valid snapshot record.
+ * @fileoverview Build-time fetched data must preserve reachable facets, record the
+ * mirror snapshot it came from, and date only the airports whose rows agree on both
+ * hosts, all before anything is written; `--check` refuses a bundle without a valid
+ * snapshot record or the edit dates.
  * @module tests/services/build-data.test
  */
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runBuildData as runCli } from '../../scripts/build-data.js';
 import { BUNDLE_FILES } from '../../scripts/build-data-files.js';
 
@@ -18,8 +19,14 @@ const io = vi.hoisted(() => ({
 vi.mock('node:fs/promises', () => io);
 
 vi.mock(import('../../scripts/build-data-files.js'), async (importOriginal) => {
-  const { BUNDLE_FILES } = await importOriginal();
-  return { BUNDLE_FILES: BUNDLE_FILES.map(({ name }) => ({ name, minBytes: 16 })) };
+  const files = await importOriginal();
+  const small = <T extends object>(file: T) => ({ ...file, minBytes: 16 });
+  return {
+    ...files,
+    BUNDLE_FILES: files.BUNDLE_FILES.map(small),
+    MIRROR_FILES: files.MIRROR_FILES.map(small),
+    SITE_AIRPORTS: small(files.SITE_AIRPORTS),
+  };
 });
 
 afterEach(() => {
@@ -46,14 +53,52 @@ const SNAPSHOT = {
   fetchedAt: '2026-11-26T01:04:17.000Z',
 };
 
-/** Serve each mirror file with a per-file Last-Modified header (null omits it). */
+const SITE_URL = 'https://ourairports.com/airports.csv';
+const EDITED = '2025-12-24T00:42:47+00:00';
+const SHARED_COLUMNS = [
+  'ident',
+  'type',
+  'name',
+  'latitude_deg',
+  'longitude_deg',
+  'elevation_ft',
+  'continent',
+  'iso_country',
+  'iso_region',
+  'municipality',
+  'scheduled_service',
+  'icao_code',
+  'iata_code',
+  'gps_code',
+  'local_code',
+  'home_link',
+  'wikipedia_link',
+  'keywords',
+];
+const csvCell = (value: string) => `"${value.replaceAll('"', '""')}"`;
+const csvOf = (columns: readonly string[], rows: readonly Record<string, string>[]) =>
+  `${[columns.join(','), ...rows.map((row) => columns.map((c) => csvCell(row[c] ?? '')).join(','))].join('\n')}\n`;
+/** The full file on ourairports.com, which names extra columns and dates every row. */
+const siteCsv = (rows: readonly Record<string, string>[]) =>
+  csvOf(['id', 'country_name', ...SHARED_COLUMNS, 'score', 'last_updated'], rows);
+const mirrorCsv = (rows: readonly Record<string, string>[]) =>
+  csvOf(['id', ...SHARED_COLUMNS], rows);
+const US_WA = { id: '1', iso_country: 'US', iso_region: 'US-WA' };
+const VALID_SITE = siteCsv([{ ...US_WA, last_updated: EDITED }]);
+
+/**
+ * Serve each mirror file with a per-file Last-Modified header (null omits it), and
+ * the site's full airport file, which never carries one.
+ */
 function stubMirror(
   files: Record<string, string> = VALID_CSV,
   lastModified: (name: string) => string | null = () => LAST_MODIFIED,
+  site = VALID_SITE,
 ): void {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
+      if (url === SITE_URL) return new Response(site);
       const name = url.split('/').at(-1)!;
       const header = lastModified(name);
       return new Response(files[name], {
@@ -101,8 +146,12 @@ function writtenSnapshot(): unknown {
   return call ? JSON.parse(String(call[1])) : undefined;
 }
 
-it('keeps the six production byte floors', async () => {
-  const { BUNDLE_FILES: productionFiles } = await vi.importActual<
+/** The text the fetch wrote to a bundled file. */
+const written = (name: string): unknown =>
+  io.writeFile.mock.calls.find(([path]) => String(path).endsWith(`/${name}`))?.[1];
+
+it('keeps the production byte floors', async () => {
+  const { BUNDLE_FILES: productionFiles, SITE_AIRPORTS } = await vi.importActual<
     typeof import('../../scripts/build-data-files.js')
   >('../../scripts/build-data-files.js');
   expect(productionFiles).toEqual([
@@ -112,7 +161,9 @@ it('keeps the six production byte floors', async () => {
     { name: 'airport-frequencies.csv', minBytes: 700_000 },
     { name: 'countries.csv', minBytes: 10_000 },
     { name: 'regions.csv', minBytes: 200_000 },
+    { name: 'airport-edits.csv', minBytes: 2_000_000 },
   ]);
+  expect(SITE_AIRPORTS).toEqual({ url: SITE_URL, minBytes: 10_000_000 });
 });
 
 it('rejects a valid CSV header below the byte floor before writing any file', async () => {
@@ -147,11 +198,16 @@ it.each([
 ])(
   'rejects inaccessible %s metadata/references before writing any file',
   async (file, csv, field) => {
-    stubMirror({ ...VALID_CSV, [file]: csv });
+    const named = { ...US_WA, name: 'An airport, with a\nquoted name', last_updated: EDITED };
+    stubMirror(
+      { ...VALID_CSV, [file]: csv },
+      undefined,
+      field === 'valid' ? siteCsv([named]) : undefined,
+    );
     const { fail, stderr } = await runBuildData();
     if (field === 'valid') {
       expect(fail).not.toHaveBeenCalled();
-      expect(io.writeFile).toHaveBeenCalledTimes(7);
+      expect(io.writeFile).toHaveBeenCalledTimes(8);
       expect(stderr).toBe('[]');
     } else {
       expect(fail).toHaveBeenCalledWith(1);
@@ -274,6 +330,197 @@ it.each([
     expect(stderr).toContain(message);
   },
 );
+
+describe('airport-edits.csv', () => {
+  /** `count` airports the two hosts agree on, numbered from 1. */
+  const agreed = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      ...US_WA,
+      id: String(i + 1),
+      ident: `ID-${i + 1}`,
+      name: `Field ${i + 1}`,
+      last_updated: EDITED,
+    }));
+  const build = async (
+    mirror: readonly Record<string, string>[],
+    site: readonly Record<string, string>[],
+  ) => {
+    stubMirror({ ...VALID_CSV, 'airports.csv': mirrorCsv(mirror) }, undefined, siteCsv(site));
+    return runBuildData();
+  };
+
+  it('holds the id and the edit date as recorded, and nothing else', async () => {
+    const rows = [
+      { ...US_WA, id: '26', name: 'Café, "Old" Field', last_updated: '2008-06-13T14:30:04+00:00' },
+      { ...US_WA, id: '3', last_updated: EDITED },
+    ];
+    const { fail, stderr } = await build(rows, [...rows].reverse());
+    expect(fail).not.toHaveBeenCalled();
+    expect(stderr).toBe('[]');
+    expect(written('airport-edits.csv')).toBe(
+      'id,last_updated\n26,2008-06-13T14:30:04+00:00\n3,2025-12-24T00:42:47+00:00\n',
+    );
+  });
+
+  it('reads the hosts’ two scheduled_service spellings and cell padding as the same row', async () => {
+    const rows = agreed(2);
+    const { fail } = await build(
+      rows.map((row, i) => ({
+        ...row,
+        name: `${row.name} `,
+        scheduled_service: i ? 'no' : 'yes',
+      })),
+      rows.map((row, i) => ({ ...row, keywords: ' ', scheduled_service: i ? '0' : '1' })),
+    );
+    expect(fail).not.toHaveBeenCalled();
+    expect(written('airport-edits.csv')).toBe(`id,last_updated\n1,${EDITED}\n2,${EDITED}\n`);
+  });
+
+  it('leaves out an airport whose rows differ in any of the 18 shared columns', async () => {
+    const rows = agreed(1_800);
+    const edited = rows.map((row, i) => {
+      const column = SHARED_COLUMNS[i];
+      return column ? { ...row, [column]: 'edited' } : row;
+    });
+    const { fail } = await build(rows, edited);
+    expect(fail).not.toHaveBeenCalled();
+    const ids = String(written('airport-edits.csv')).trimEnd().split('\n').slice(1);
+    expect(ids).toHaveLength(1_782);
+    expect(ids[0]).toBe(`19,${EDITED}`);
+  });
+
+  it.each([
+    ['missing from the site', (rows: Record<string, string>[]) => rows.slice(1)],
+    [
+      'undated on the site',
+      (rows: Record<string, string>[]) => [{ ...rows[0], last_updated: ' ' }, ...rows.slice(1)],
+    ],
+  ])('keeps the bundle when 1% of airports are %s, without a date for them', async (_case, cut) => {
+    const rows = agreed(100);
+    const { fail } = await build(rows, cut(rows) as Record<string, string>[]);
+    expect(fail).not.toHaveBeenCalled();
+    const lines = String(written('airport-edits.csv')).split('\n');
+    expect(lines[1]).toBe(`2,${EDITED}`);
+    expect(lines).toHaveLength(101);
+  });
+
+  const full = siteCsv(agreed(100));
+  it.each([
+    [
+      'an HTTP error',
+      () => new Response('no', { status: 403, statusText: 'Forbidden' }),
+      `${SITE_URL}: HTTP 403 Forbidden`,
+    ],
+    [
+      'a network failure',
+      () => Promise.reject(new TypeError('fetch failed')),
+      `Failed to download ${SITE_URL}: the request did not complete.`,
+    ],
+    [
+      'a dropped connection',
+      () =>
+        new Response(
+          new ReadableStream({ start: (stream) => stream.error(new TypeError('terminated')) }),
+        ),
+      `Failed to download ${SITE_URL}: the response ended early.`,
+    ],
+    [
+      'an HTML page',
+      () => new Response('<!doctype html><title>Checking your browser</title>'),
+      'Downloaded ourairports.com/airports.csv does not start with a CSV header row',
+    ],
+    [
+      'a file below the byte floor',
+      () => new Response('id,name\n'),
+      'Downloaded ourairports.com/airports.csv is 8 bytes, below the 16-byte floor',
+    ],
+    [
+      'a file cut inside its last row',
+      () => new Response(full.slice(0, -4)),
+      'Downloaded ourairports.com/airports.csv does not end with a line break',
+    ],
+    [
+      'no last_updated column',
+      () => new Response(full.replace('last_updated', 'modified')),
+      'Missing required CSV columns in ourairports.com/airports.csv: last_updated',
+    ],
+    [
+      'a renamed shared column',
+      () => new Response(full.replace('gps_code', 'gps')),
+      'Missing required CSV columns in ourairports.com/airports.csv: gps_code',
+    ],
+    ...['yesterday', '2025-12-24', '2025-12-24T00:42:47', '2025-13-24T00:42:47+00:00'].map(
+      (date): [string, () => Response, string] => [
+        `the edit date ${date}`,
+        () =>
+          new Response(siteCsv([{ ...agreed(1)[0], last_updated: date }, ...agreed(100).slice(1)])),
+        `Invalid last_updated for airport 1 in ourairports.com/airports.csv: \\"${date}\\"`,
+      ],
+    ),
+    [
+      'more than 1% of airports undated',
+      () => new Response(siteCsv(agreed(98))),
+      'ourairports.com/airports.csv dates only 98 of 100 airports',
+    ],
+  ] as [string, () => Response | Promise<Response>, string][])(
+    'fails before writing any file when the site serves %s',
+    async (_case, respond, message) => {
+      stubMirror({ ...VALID_CSV, 'airports.csv': mirrorCsv(agreed(100)) });
+      const hosts = globalThis.fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => (url === SITE_URL ? respond() : hosts(url))),
+      );
+      const { fail, stderr } = await runBuildData();
+      expect(fail).toHaveBeenCalledWith(1);
+      expect(io.writeFile).not.toHaveBeenCalled();
+      expect(stderr).toContain(message);
+    },
+  );
+
+  it('--check requires the bundled file', async () => {
+    stubBundle(JSON.stringify(SNAPSHOT));
+    io.readdir.mockResolvedValue(
+      [...FILENAMES, 'snapshot.json'].filter((name) => name !== 'airport-edits.csv'),
+    );
+    const { fail, stderr } = await runBuildData(['--check']);
+    expect(fail).toHaveBeenCalledWith(1);
+    expect(stderr).toContain('Missing data files: airport-edits.csv');
+  });
+});
+
+describe('download timeout', () => {
+  it.each([
+    ['never answers', false],
+    ['stalls in the body', true],
+  ])('stops a file that %s after two minutes, writing nothing', async (_case, answers) => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const onAbort = (signal: AbortSignal, reject: (reason: unknown) => void) =>
+      signal.addEventListener('abort', () => reject(signal.reason));
+    stubMirror();
+    const hosts = globalThis.fetch;
+    const fetchSpy = vi.fn(async (url: string, init: { signal: AbortSignal }) => {
+      if (!url.endsWith('/runways.csv')) return hosts(url);
+      queueMicrotask(() => deadline.abort(new DOMException('timed out', 'TimeoutError')));
+      if (!answers) return new Promise<Response>((_, reject) => onAbort(init.signal, reject));
+      return new Response(
+        new ReadableStream({ start: (body) => onAbort(init.signal, (e) => body.error(e)) }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const { fail, stderr } = await runBuildData();
+    expect(fail).toHaveBeenCalledWith(1);
+    expect(io.writeFile).not.toHaveBeenCalled();
+    expect(stderr).toContain(
+      'Failed to download https://davidmegginson.github.io/ourairports-data/runways.csv: timed out after 120 seconds.',
+    );
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(120_000);
+    expect(fetchSpy.mock.calls.map(([, init]) => init.signal)).toEqual(
+      Array(7).fill(deadline.signal),
+    );
+  });
+});
 
 // prepublishOnly runs `build:data --check` at publish time, so it must work offline.
 it.each([

@@ -3,7 +3,9 @@
  * the daily-updated GitHub mirror and writes them into the package's `data/`
  * directory, which the server loads at setup(), together with `snapshot.json`:
  * the mirror's deploy time (`sourceLastModified`, which the server reports as
- * `dataAsOf`) and this fetch's build clock (`fetchedAt`). Run this before
+ * `dataAsOf`) and this fetch's build clock (`fetchedAt`). The mirror omits when
+ * each airport was last edited, so that one column comes from OurAirports' own
+ * airport file and is bundled as `airport-edits.csv`. Run this before
  * `bun run build`; the Docker build stage runs it, so each image build bundles
  * the snapshot current at that moment, and the server never touches the network
  * at runtime.
@@ -23,7 +25,8 @@
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { forEachRow, reqStr, str } from '../src/services/airport-data/csv.js';
+import { z } from 'zod';
+import { type CsvRow, forEachRow, reqInt, reqStr, str } from '../src/services/airport-data/csv.js';
 import {
   COUNTRY_CODE_PATTERN,
   REGION_CODE_PATTERN,
@@ -33,13 +36,19 @@ import {
   SNAPSHOT_FILE,
   type Snapshot,
 } from '../src/services/airport-data/snapshot.js';
-import { BUNDLE_FILES } from './build-data-files.js';
+import { BUNDLE_FILES, EDITS_FILE, MIRROR_FILES, SITE_AIRPORTS } from './build-data-files.js';
 
 const ROOT_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_DIR = join(ROOT_DIR, 'data');
 
 /** The daily-updated mirror — the canonical bulk distribution (ourairports.com has no query API). */
 const MIRROR_BASE = 'https://davidmegginson.github.io/ourairports-data';
+
+/** How messages name the site's file, which shares its basename with the mirror's. */
+const SITE_FILE = 'ourairports.com/airports.csv';
+
+/** One deadline for all the downloads, so a stalled host fails the build instead of hanging it. */
+const DOWNLOAD_TIMEOUT_SECONDS = 120;
 
 const HEADER_SNIFF = /^(?:"?id"?,)/;
 
@@ -82,22 +91,117 @@ function validateFacets(files: ReadonlyMap<string, string>): void {
   });
 }
 
-async function fetchFile(name: string): Promise<{ text: string; lastModified: string | null }> {
-  const url = `${MIRROR_BASE}/${name}`;
-  const res = await fetch(url, { headers: { 'user-agent': 'ourairports-mcp-server-build' } }).catch(
-    (err: unknown) => {
-      throw new Error(`Failed to download ${url}: the request did not complete.`, { cause: err });
-    },
-  );
+/** Every shared column of an airport row. Both hosts publish them under the same names. */
+const SHARED_COLUMNS = [
+  'ident',
+  'type',
+  'name',
+  'latitude_deg',
+  'longitude_deg',
+  'elevation_ft',
+  'continent',
+  'iso_country',
+  'iso_region',
+  'municipality',
+  'scheduled_service',
+  'icao_code',
+  'iata_code',
+  'gps_code',
+  'local_code',
+  'home_link',
+  'wikipedia_link',
+  'keywords',
+] as const;
+
+/** The site writes `scheduled_service` as 1 or 0, the mirror as yes or no. */
+const YES_NO = new Map([
+  ['1', 'yes'],
+  ['0', 'no'],
+]);
+
+const EditDateSchema = z.iso.datetime({ offset: true });
+
+/** Above this share of undated airports, the two files no longer describe the same data. */
+const MAX_UNDATED_SHARE = 0.01;
+
+/**
+ * Build `airport-edits.csv` from the site's `last_updated` column. The hosts publish
+ * separately and the site's file can be a day old, so an airport is dated only when
+ * its row is the same on both. Otherwise the date may belong to another version of
+ * the record, and nothing about the date would show it.
+ */
+function airportEdits(mirror: string, site: string) {
+  if (!site.endsWith('\n')) {
+    throw new Error(
+      `Downloaded ${SITE_FILE} does not end with a line break, so it was cut off. Nothing was written.`,
+    );
+  }
+  const versionOf = (row: CsvRow) =>
+    JSON.stringify(
+      SHARED_COLUMNS.map((column) => {
+        const cell = row.get(column).trim();
+        return column === 'scheduled_service' ? (YES_NO.get(cell) ?? cell) : cell;
+      }),
+    );
+  const dated = new Map<number, { lastUpdated: string; version: string }>();
+  const requiredColumns = ['id', ...SHARED_COLUMNS, 'last_updated'];
+  forEachRow({ file: SITE_FILE, requiredColumns, text: site }, (row) => {
+    const id = reqInt(row.get('id'), `${SITE_FILE} id`);
+    const lastUpdated = str(row.get('last_updated'));
+    if (lastUpdated === undefined) return;
+    if (!EditDateSchema.safeParse(lastUpdated).success) {
+      throw new Error(
+        `Invalid last_updated for airport ${id} in ${SITE_FILE}: "${lastUpdated}". Expected an ISO 8601 time with an offset. Nothing was written.`,
+      );
+    }
+    dated.set(id, { lastUpdated, version: versionOf(row) });
+  });
+
+  const lines = ['id,last_updated'];
+  let airports = 0;
+  forEachRow(mirror, (row) => {
+    airports++;
+    const id = reqInt(row.get('id'), 'airports.id');
+    const edit = dated.get(id);
+    if (edit?.version === versionOf(row)) lines.push(`${id},${edit.lastUpdated}`);
+  });
+  const matched = lines.length - 1;
+  const undated = airports - matched;
+  if (undated > airports * MAX_UNDATED_SHARE) {
+    throw new Error(
+      `${SITE_FILE} dates only ${matched} of ${airports} airports. The other rows are missing there, undated, or differ from the mirror's airports.csv, and at most ${MAX_UNDATED_SHARE * 100}% may. Nothing was written.`,
+    );
+  }
+  return { text: `${lines.join('\n')}\n`, undated };
+}
+
+/** Download one CSV. `file` names it in messages. */
+async function fetchCsv(url: string, file: string, minBytes: number, signal: AbortSignal) {
+  const failed = (reason: string) => (err: unknown) => {
+    throw new Error(
+      `Failed to download ${url}: ${signal.aborted ? `timed out after ${DOWNLOAD_TIMEOUT_SECONDS} seconds` : reason}.`,
+      { cause: err },
+    );
+  };
+  const res = await fetch(url, {
+    headers: { 'user-agent': 'ourairports-mcp-server-build' },
+    signal,
+  }).catch(failed('the request did not complete'));
   if (!res.ok) {
     throw new Error(`Failed to download ${url}: HTTP ${res.status} ${res.statusText}`);
   }
-  const text = await res.text();
+  const text = await res.text().catch(failed('the response ended early'));
   // Guard against an HTML error page returned with HTTP 200.
   if (!HEADER_SNIFF.test(text)) {
-    throw new Error(`Downloaded ${name} does not start with a CSV header row — refusing to write.`);
+    throw new Error(`Downloaded ${file} does not start with a CSV header row — refusing to write.`);
   }
-  return { text, lastModified: res.headers.get('last-modified') };
+  const bytes = Buffer.byteLength(text, 'utf-8');
+  if (bytes < minBytes) {
+    throw new Error(
+      `Downloaded ${file} is ${bytes} bytes, below the ${minBytes}-byte floor — likely truncated.`,
+    );
+  }
+  return { bytes, text, lastModified: res.headers.get('last-modified') };
 }
 
 /**
@@ -146,35 +250,38 @@ function mirrorDeployTime(
 
 async function download(): Promise<void> {
   await mkdir(DATA_DIR, { recursive: true });
-  console.log(`Downloading ${BUNDLE_FILES.length} OurAirports CSVs → ${DATA_DIR}`);
+  console.log(`Downloading ${MIRROR_FILES.length + 1} OurAirports CSVs → ${DATA_DIR}`);
 
-  const results = await Promise.all(
-    BUNDLE_FILES.map(async ({ name, minBytes }) => {
-      const { text, lastModified } = await fetchFile(name);
-      const bytes = Buffer.byteLength(text, 'utf-8');
-      if (bytes < minBytes) {
-        throw new Error(
-          `Downloaded ${name} is ${bytes} bytes, below the ${minBytes}-byte floor — likely truncated.`,
-        );
-      }
-      return { name, bytes, text, lastModified };
-    }),
-  );
+  const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_SECONDS * 1000);
+  const [results, site] = await Promise.all([
+    Promise.all(
+      MIRROR_FILES.map(async ({ name, minBytes }) => ({
+        name,
+        ...(await fetchCsv(`${MIRROR_BASE}/${name}`, name, minBytes, signal)),
+      })),
+    ),
+    fetchCsv(SITE_AIRPORTS.url, SITE_FILE, SITE_AIRPORTS.minBytes, signal),
+  ]);
   const snapshot: Snapshot = {
     source: `${MIRROR_BASE}/`,
     sourceLastModified: mirrorDeployTime(results),
     fetchedAt: new Date().toISOString(),
   };
 
-  validateFacets(new Map(results.map(({ name, text }) => [name, text])));
+  const mirror = new Map(results.map(({ name, text }) => [name, text]));
+  validateFacets(mirror);
+  const edits = airportEdits(mirror.get('airports.csv') as string, site.text);
   await Promise.all([
     ...results.map(({ name, text }) => writeFile(join(DATA_DIR, name), text, 'utf-8')),
+    writeFile(join(DATA_DIR, EDITS_FILE.name), edits.text, 'utf-8'),
     writeFile(join(DATA_DIR, SNAPSHOT_FILE), `${JSON.stringify(snapshot, null, 2)}\n`, 'utf-8'),
   ]);
 
-  for (const { name, bytes } of results) {
-    console.log(`  ✓ ${name} (${(bytes / 1_048_576).toFixed(2)} MB)`);
-  }
+  const megabytes = (bytes: number) => `${(bytes / 1_048_576).toFixed(2)} MB`;
+  for (const { name, bytes } of results) console.log(`  ✓ ${name} (${megabytes(bytes)})`);
+  console.log(
+    `  ✓ ${EDITS_FILE.name} (${megabytes(edits.text.length)}, ${edits.undated} airports without a date)`,
+  );
   console.log(`  ✓ ${SNAPSHOT_FILE} (data as of ${snapshot.sourceLastModified})`);
   console.log('Data bundle written.');
 }
