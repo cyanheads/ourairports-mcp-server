@@ -38,6 +38,46 @@ it('never lets punctuation alone select a geography browse', async () => {
   );
 });
 
+it('returns the rows of the same query that carry the frequency, in the same order', async () => {
+  const anchors = [
+    { country: 'US' },
+    { region: 'US-NY' },
+    { country: 'US', type: ['NDB', 'VOR-DME'] },
+    { latitude: 40.6413, longitude: -73.7781, radius_km: 5000 },
+    { latitude: 0, longitude: 0, radius_km: 20016, type: 'NDB' },
+    { airport_code: 'KJFK' },
+    { airport_code: 'LELN', radius_km: 100 },
+    { ident: 'BIK' },
+    { name: 'leon' },
+  ];
+  type Rows = {
+    navaids: { id: number; frequencyKhz: number | null; dmeFrequencyKhz: number | null }[];
+    totalCount: number;
+  };
+  const rows = async (input: Record<string, unknown>) =>
+    (await runToolContract(findNavaidsTool as Parameters<typeof runToolContract>[0], input))
+      .structuredContent as Rows;
+  await fc.assert(
+    fc.asyncProperty(
+      fc.constantFrom(...anchors),
+      fc.oneof(
+        fc.constantFrom(116800, 112300, 353, 332, 414, 330, 112000, 109700, 250, 320),
+        fc.integer({ min: 1, max: 136_000 }),
+      ),
+      async (anchor, khz) => {
+        const all = await rows({ ...anchor, limit: 50 });
+        const some = await rows({ ...anchor, limit: 50, frequency_khz: khz });
+        const expected = all.navaids.filter((n) =>
+          [n.frequencyKhz, n.dmeFrequencyKhz].includes(khz),
+        );
+        expect(some.navaids).toEqual(expected);
+        expect(some.totalCount).toBe(expected.length);
+      },
+    ),
+    { seed: 77, numRuns: 120 },
+  );
+});
+
 it('keeps all navaid modes safe across generated and adversarial inputs', async () => {
   const report = await fuzzTool(findNavaidsTool, {
     numRuns: 50,

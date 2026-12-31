@@ -9,8 +9,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getAirportDataService } from '@/services/airport-data/airport-data-service.js';
-import { CONTINENTS } from '@/services/airport-data/types.js';
-import { CountryCodeSchema, DataAsOfSchema, escapeMarkdown } from './_schemas.js';
+import { ContinentSchema, CountryCodeSchema, DataAsOfSchema, escapeMarkdown } from './_schemas.js';
 
 const RegionSchema = z
   .object({
@@ -60,12 +59,9 @@ export const listCountriesTool = tool('ourairports_list_countries', {
 
   input: z.object({
     country: CountryCodeSchema,
-    continent: z
-      .enum(CONTINENTS)
-      .optional()
-      .describe(
-        'Restrict to one continent: AF (Africa), AN (Antarctica), AS (Asia), EU (Europe), NA (North America), OC (Oceania), SA (South America).',
-      ),
+    continent: ContinentSchema.describe(
+      `Restrict to one continent: ${ContinentSchema.description}`,
+    ),
     include_regions: z
       .boolean()
       .default(false)

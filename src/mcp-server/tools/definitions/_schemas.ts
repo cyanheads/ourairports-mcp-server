@@ -2,7 +2,7 @@
  * @fileoverview Shared Zod output schemas, domain→output mappers, and
  * content[] renderers for the OurAirports tool surface. Centralizes the
  * airport / runway / frequency / navaid output shapes, the shared-code
- * resolution note, and the Markdown escaping of upstream text so
+ * resolution note, the unknown-code error, and the Markdown escaping of upstream text so
  * `get_airport`, the `airport://` resource, and the search/find tools render
  * the same fields the same way.
  *
@@ -13,18 +13,21 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import type { AirportDataService } from '@/services/airport-data/airport-data-service.js';
 import {
   COUNTRY_INPUT_PATTERN,
   REGION_INPUT_PATTERN,
 } from '@/services/airport-data/facet-codes.js';
+import { bearingDeg, haversineKm } from '@/services/airport-data/geo.js';
 import { SURFACE_CLASSES } from '@/services/airport-data/runway-surface.js';
-import type {
-  Airport,
-  CodeResolution,
-  Frequency,
-  Navaid,
-  ResolvedVia,
-  Runway,
+import {
+  type Airport,
+  CONTINENTS,
+  type CodeResolution,
+  type Frequency,
+  type Navaid,
+  type ResolvedVia,
+  type Runway,
 } from '@/services/airport-data/types.js';
 
 /** Literal empty optional facets are unset; whitespace-only values remain invalid. */
@@ -59,6 +62,18 @@ export const RegionCodeSchema = z
   .describe(
     'Region code from ourairports_list_countries with include_regions (e.g. US-WA or KS-U-A). Case-insensitive; surrounding whitespace is ignored. Literal empty string is unset; whitespace-only is invalid.',
   );
+
+/** The seven continent codes. The country list reads a country's continent, a search the airport's own. */
+export const ContinentSchema = z
+  .enum(CONTINENTS)
+  .optional()
+  .describe(
+    'AF (Africa), AN (Antarctica), AS (Asia), EU (Europe), NA (North America), OC (Oceania), SA (South America).',
+  );
+
+export const AirportContinentSchema = ContinentSchema.describe(
+  `Airports recorded in one continent: ${ContinentSchema.description} This is the airport's own continent, which can differ from its country's (Hawaii is OC), so totals can differ from ourairports_list_countries, which groups by country.`,
+);
 
 /** Nullable code set echoed on every airport record (drives "no IATA" signal). */
 export const AirportSummarySchema = z
@@ -117,6 +132,15 @@ export const AirportSummarySchema = z
 export const AirportDetailSchema = AirportSummarySchema.extend({
   wikipediaLink: z.string().nullable().describe('Recorded Wikipedia link, or null.'),
   homeLink: z.string().nullable().describe('Recorded airport website link, or null.'),
+  lastUpdated: z
+    .string()
+    .nullable()
+    .describe(
+      'When this airport record was last edited on OurAirports, as recorded (ISO 8601). It covers the airport record alone, and runway and frequency edits may not change it. Null when unknown.',
+    ),
+  sourceUrl: z
+    .string()
+    .describe("The airport's OurAirports page, where the record can be checked or corrected."),
 }).describe('The resolved airport record, including its recorded links. Missing fields are null.');
 
 export const RunwaySchema = z
@@ -199,7 +223,13 @@ export const FrequencySchema = z
       .number()
       .nullable()
       .describe(
-        'Radio frequency in MHz (e.g. 122.9), or null for missing or nonpositive measurements.',
+        'Radio frequency in MHz as recorded (e.g. 122.9), or null for missing or nonpositive measurements. Outside the VHF airband some are recorded at a tenth of the published number. See likelyMhz.',
+      ),
+    likelyMhz: z
+      .number()
+      .nullable()
+      .describe(
+        'Probable channel in MHz when frequencyMhz looks recorded at the wrong scale (372.2 for a recorded 37.22, 11.33 for 1133). Confirm it before use. Null when the recorded value reads normally or its scale cannot be established.',
       ),
   })
   .describe('An airport radio frequency (tower, ground, ATIS, etc.) in MHz.');
@@ -277,9 +307,21 @@ export const NavaidSchema = z
       .string()
       .nullable()
       .describe('Ident of the airport this navaid serves, or null for standalone enroute navaids.'),
+    distanceKm: z
+      .number()
+      .nullable()
+      .describe(
+        'Great-circle distance in km from the query point or airport reference point. Null when the query has no origin.',
+      ),
+    bearingDeg: z
+      .number()
+      .nullable()
+      .describe(
+        'Initial bearing in degrees true from the query point or airport reference point. Null when the query has no origin.',
+      ),
   })
   .describe(
-    'A navigation aid with its frequency (kHz, plus MHz where the type has a VHF frequency), type, position, DME pairing, service volume, power, and magnetic variation.',
+    'A navaid with its frequency (kHz, plus MHz where the type has a VHF frequency), type, position, DME pairing and recorded transmitter position, service volume, power, magnetic variation, and distance and bearing from the query point or airport reference point.',
   );
 
 /**
@@ -325,7 +367,7 @@ export function toAirportSummary(
   };
 }
 
-/** Add the recorded links to the shared airport summary. */
+/** Add the recorded links, edit date and source page to the shared airport summary. */
 export function toAirportDetail(
   airport: Airport,
   countryName: string | undefined,
@@ -335,6 +377,8 @@ export function toAirportDetail(
     ...toAirportSummary(airport, countryName, regionName),
     wikipediaLink: airport.wikipediaLink ?? null,
     homeLink: airport.homeLink ?? null,
+    lastUpdated: airport.lastUpdated ?? null,
+    sourceUrl: `https://ourairports.com/airports/${encodeURIComponent(airport.ident)}/`,
   };
 }
 
@@ -368,6 +412,7 @@ export function toFrequency(f: Frequency): z.infer<typeof FrequencySchema> {
     type: f.type,
     description: f.description ?? null,
     frequencyMhz: f.frequencyMhz ?? null,
+    likelyMhz: f.likelyMhz ?? null,
   };
 }
 
@@ -376,7 +421,11 @@ const VHF_NAVAID_TYPES: ReadonlySet<string> = new Set(['VOR', 'VOR-DME']);
 /** UHF navaid types whose stored kHz value is the paired VHF frequency. */
 const PAIRED_VHF_NAVAID_TYPES: ReadonlySet<string> = new Set(['DME', 'TACAN', 'VORTAC']);
 
-export function toNavaid(n: Navaid): z.infer<typeof NavaidSchema> {
+/** Map a navaid row, with its distance rounded to 0.01 km and bearing to 0.1° when the query has an origin. */
+export function toNavaid(
+  n: Navaid,
+  fromOrigin?: { distanceKm: number; bearingDeg: number },
+): z.infer<typeof NavaidSchema> {
   const hasVhf = VHF_NAVAID_TYPES.has(n.type) || PAIRED_VHF_NAVAID_TYPES.has(n.type);
   return {
     id: n.id,
@@ -399,7 +448,18 @@ export function toNavaid(n: Navaid): z.infer<typeof NavaidSchema> {
     magneticVariationDeg: n.magneticVariationDeg ?? null,
     slavedVariationDeg: n.slavedVariationDeg ?? null,
     associatedAirport: n.associatedAirport ?? null,
+    distanceKm: fromOrigin ? Math.round(fromOrigin.distanceKm * 100) / 100 : null,
+    bearingDeg: fromOrigin ? Math.round(fromOrigin.bearingDeg * 10) / 10 : null,
   };
+}
+
+/** Map a navaid measured from an airport's reference point. A coincident aid reads 0 km at 0°. */
+export function toAirportNavaid(airport: Airport, n: Navaid): z.infer<typeof NavaidSchema> {
+  const { latitudeDeg: lat, longitudeDeg: lon } = airport;
+  return toNavaid(n, {
+    distanceKm: haversineKm(lat, lon, n.latitudeDeg, n.longitudeDeg),
+    bearingDeg: bearingDeg(lat, lon, n.latitudeDeg, n.longitudeDeg),
+  });
 }
 
 // ---- content[] rendering ---------------------------------------------------
@@ -567,11 +627,24 @@ type NavaidOutput = z.infer<typeof NavaidSchema>;
  * `116800 kHz (paired VHF 116.8 MHz)` for DME/TACAN/VORTAC, `115300 kHz (115.3 MHz)`
  * for VOR/VOR-DME, `414 kHz` for NDB/NDB-DME (no MHz figure), `—` when unknown.
  */
-export function renderNavaidFrequency(n: NavaidOutput): string {
+function renderNavaidFrequency(n: NavaidOutput): string {
   if (n.frequencyKhz == null) return '—';
   if (n.frequencyMhz == null) return `${n.frequencyKhz} kHz`;
   const label = PAIRED_VHF_NAVAID_TYPES.has(n.type) ? 'paired VHF ' : '';
   return `${n.frequencyKhz} kHz (${label}${n.frequencyMhz} MHz)`;
+}
+
+/** Every field of one navaid, the same in the navaid search and in airport detail. */
+export function renderNavaidLines(n: NavaidOutput): string[] {
+  return [
+    `**${escapeMarkdown(n.ident)} — ${escapeMarkdown(n.name)}** [${escapeMarkdown(n.type)}] (id ${n.id})`,
+    `**Frequency:** ${renderNavaidFrequency(n)}`,
+    `**Usage:** ${textOrDash(n.usageType)} | **Power:** ${textOrDash(n.power)} | **Magnetic variation:** ${numOrDash(n.magneticVariationDeg)}° actual, ${numOrDash(n.slavedVariationDeg)}° slaved`,
+    `**Position:** ${n.latitudeDeg}, ${n.longitudeDeg} · elevation ${numOrDash(n.elevationFt)} ft`,
+    `**Distance:** ${numOrDash(n.distanceKm)} km at ${numOrDash(n.bearingDeg)}°`,
+    `**DME channel:** ${textOrDash(n.dmeChannel)} · paired VHF ${numOrDash(n.dmeFrequencyKhz)} kHz | **Serves:** ${textOrDash(n.associatedAirport)} | **Country:** ${textOrDash(n.isoCountry)}`,
+    `**DME position:** ${numOrDash(n.dmeLatitudeDeg)}, ${numOrDash(n.dmeLongitudeDeg)} · elevation ${numOrDash(n.dmeElevationFt)} ft`,
+  ];
 }
 
 // ---- resolution note -------------------------------------------------------
@@ -585,31 +658,34 @@ const PRIORITY: readonly ResolvedVia[] = [
 ];
 
 /** `a`, `a and b`, `a, b, and c`. */
-const joinWords = (words: readonly string[]): string =>
+export const joinWords = (words: readonly string[]): string =>
   words.length <= 2 ? words.join(' and ') : `${words.slice(0, -1).join(', ')}, and ${words.at(-1)}`;
 
+/** `Name (IDENT, CC, …)`. Names can hold commas, so lists of labels join with semicolons. */
+const airportLabel = (airport: Airport, ...details: string[]): string =>
+  `${airport.name} (${[airport.ident, airport.isoCountry ?? 'no country', ...details].join(', ')})`;
+
+const closure = (airport: Airport): string[] => (airport.type === 'closed' ? ['closed'] : []);
+
 /**
- * The human-readable note on how `code` resolved — shared by
- * ourairports_get_airport, the airport://{code} resource, and
- * ourairports_find_navaids airport mode. A code on one airport reads
- * `Resolved via <space>.`; a shared code also names every other airport
- * carrying it (ident, country, code spaces), says whether resolution priority
- * or dataset row order (a tie within the matched space) picked this one, and
- * points at the other airport's ident — every ident resolves to itself.
+ * The human-readable note on how `code` resolved, shared by every tool and the
+ * resource that takes an airport code. A code on one airport reads
+ * `Resolved via <space>.`; a shared code names the selected airport and says when
+ * it is closed, names every other airport carrying the code (closure, code
+ * spaces), says whether resolution priority or dataset row order (a tie within
+ * the matched space) picked this one, and points at the other airport's ident —
+ * every ident resolves to itself.
  */
 export function buildResolutionNote(code: string, resolution: CodeResolution): string {
-  const { resolvedVia, sharedWith } = resolution;
-  const plain = `Resolved via ${resolvedVia}.`;
-  if (sharedWith.length === 0) return plain;
+  const { airport, resolvedVia, sharedWith } = resolution;
+  if (sharedWith.length === 0) return `Resolved via ${resolvedVia}.`;
 
   const count = sharedWith.length;
   const holders = sharedWith
-    .map(
-      (h) => `${h.airport.ident} (${h.airport.isoCountry ?? 'no country'}, ${joinWords(h.spaces)})`,
-    )
-    .join(', ');
+    .map((h) => airportLabel(h.airport, ...closure(h.airport), joinWords(h.spaces)))
+    .join('; ');
   const sentences = [
-    plain,
+    `Resolved via ${resolvedVia} to ${airportLabel(airport)}${airport.type === 'closed' ? ', which is closed' : ''}.`,
     `"${code.trim().toUpperCase()}" is also a code of ${count} other airport${count === 1 ? '' : 's'}: ${holders}.`,
   ];
 
@@ -633,4 +709,35 @@ export function buildResolutionNote(code: string, resolution: CodeResolution): s
       : 'To fetch one of them, pass its ident.',
   );
   return sentences.join(' ');
+}
+
+/**
+ * Message and data for an `unknown_code` error. Airports that list the code in
+ * their keywords are named instead of resolved, and the hint asks for an ident.
+ * Without one, the declared recovery applies. Names stay raw because the
+ * framework escapes error text.
+ */
+export function unknownCode(
+  svc: Pick<AirportDataService, 'keywordHolders'>,
+  parameter: 'airport_code' | 'code' | 'distance_from',
+  code: string,
+): [message: string, data: Record<string, unknown>] {
+  const message = `No airport found for ${parameter} "${code}".`;
+  const data = { [parameter === 'distance_from' ? parameter : 'code']: code };
+  const holders = svc.keywordHolders(code);
+  if (holders.length === 0) return [message, data];
+  const labels = holders.map((airport) => airportLabel(airport, ...closure(airport))).join('; ');
+  return [
+    `${message} It is listed in the keywords of ${holders.length === 1 ? '' : `${holders.length} airports: `}${labels}.`,
+    {
+      ...data,
+      keywordMatches: holders.map(({ ident, name, isoCountry, type }) => ({
+        ident,
+        name,
+        isoCountry: isoCountry ?? null,
+        type,
+      })),
+      recovery: { hint: 'Pass the ident of the intended airport.' },
+    },
+  ];
 }

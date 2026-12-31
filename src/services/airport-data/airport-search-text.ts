@@ -1,4 +1,4 @@
-/** @fileoverview Search text normalization, alternatives, and ordered name scoring. */
+/** @fileoverview Search text normalization, alternate spellings, and ordered phrase matching. */
 
 import { decompose } from './decompose.js';
 
@@ -40,7 +40,7 @@ export interface JoinedToken {
   token: string;
 }
 
-/** Ordered split tokens plus independent joined spellings for apostrophe words. */
+/** Ordered split tokens plus independent joined spellings for apostrophe words and initials. */
 export interface SearchText {
   joined: readonly JoinedToken[];
   split: string[];
@@ -111,6 +111,34 @@ export function tokenizeSearchText(
   return { split, joined: joined ?? NO_JOINED_TOKENS };
 }
 
+/**
+ * Two or more single capitals in a row, apart from any longer word: O.R., V. C., J F K.
+ * Lowercase single letters are connecting words (Norte e Sul), and scripts without case
+ * write single characters as words.
+ */
+const INITIALS = /(?<![\p{L}\p{M}\p{N}'’])\p{Lu}(?:(?:\.\s*|\s+)\p{Lu})+(?![\p{L}\p{M}\p{N}'’])/gu;
+
+/** Tokenize recorded text with the other ways to spell it: ae for ä, and initials as one word. */
+export function indexSearchText(text: string): SearchText {
+  const { split, joined } = tokenizeSearchText(text, { indexSpellings: true });
+  const initials: JoinedToken[] = [];
+  for (const { 0: run, index } of text.matchAll(INITIALS)) {
+    const [token] = tokenizeSearchText(run.replace(/[.\s]/g, '')).split;
+    if (!token) continue;
+    const start = tokenizeSearchText(text.slice(0, index)).split.length;
+    initials.push({ token, start, end: start + tokenizeSearchText(run).split.length });
+  }
+  return { split, joined: initials.length ? [...joined, ...initials] : joined };
+}
+
+/** The entries of a recorded `keywords` field. A few records separate them with semicolons. */
+export function keywordEntries(keywords: string | undefined): string[] {
+  return (keywords ?? '')
+    .split(/[,;]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
 /** Exact alternatives and forward prefixes qualify a text token, as in #1 and #26. */
 export function matchesTextToken(haystack: ReadonlySet<string>, needle: string): boolean {
   if (haystack.has(needle)) return true;
@@ -121,32 +149,44 @@ export function matchesTextToken(haystack: ReadonlySet<string>, needle: string):
   return alternative !== undefined && haystack.has(alternative);
 }
 
-/** Whole-token containment preserves the exact-code municipality tier (#38). */
-export function containsPhrase(tokens: readonly string[], query: readonly string[]): boolean {
-  const lastStart = tokens.length - query.length;
-  for (let i = 0; i <= lastStart; i++) {
-    if (query.every((token, j) => tokens[i + j] === token)) return true;
-  }
-  return false;
-}
+/**
+ * How a text carries a query's words in a row, weakest first: not at all, with the last word
+ * unfinished, whole somewhere after the start, whole from the start, or as the entire text.
+ */
+export const PHRASE = { none: 0, unfinished: 1, within: 2, opening: 3, entire: 4 } as const;
+export type Phrase = (typeof PHRASE)[keyof typeof PHRASE];
 
-function hasExactMatch(candidate: string, token: string): boolean {
+/** A whole word or its listed alternative, never a longer word that begins with it. */
+function isWholeWord(candidate: string, token: string): boolean {
   return candidate === token || candidate === NAME_ALTERNATIVES.get(token);
 }
 
-function splitNameScore(name: readonly string[], query: readonly string[]): number {
-  const lastStart = name.length - query.length;
-  for (let i = 0; i <= lastStart; i++) {
-    let whole = lastStart === 0;
-    const matches = query.every((token, j) => {
-      const candidate = name[i + j] as string;
-      if (hasExactMatch(candidate, token)) return true;
+/** The word right after the query's, when it has any and `text` opens with them as typed. */
+export function wordAfter(text: SearchText, query: SearchText): string | undefined {
+  if (!query.split.length) return;
+  const opens = query.split.every((token, i) => isWholeWord(text.split[i] ?? '', token));
+  return opens ? text.split[query.split.length] : undefined;
+}
+
+function wholePhrase(start: number, end: number, textLength: number): Phrase {
+  if (start > 0) return PHRASE.within;
+  return end === textLength ? PHRASE.entire : PHRASE.opening;
+}
+
+function matchSplitPhrase(text: readonly string[], query: readonly string[]): Phrase {
+  let best: Phrase = PHRASE.none;
+  for (let start = 0; start + query.length <= text.length; start++) {
+    let whole = true;
+    const matches = query.every((token, i) => {
+      const candidate = text[start + i] as string;
+      if (isWholeWord(candidate, token)) return true;
       whole = false;
-      return j === query.length - 1 && candidate.startsWith(token);
+      return i === query.length - 1 && candidate.startsWith(token);
     });
-    if (matches) return whole ? 30 : 10;
+    if (matches && whole) return wholePhrase(start, start + query.length, text.length);
+    if (matches) best = PHRASE.unfinished;
   }
-  return 0;
+  return best;
 }
 
 function choices(text: SearchText, position: number): { token: string; end: number }[] {
@@ -158,36 +198,38 @@ function choices(text: SearchText, position: number): { token: string; end: numb
   ];
 }
 
-/** A whole name earns +30; a consecutive match, allowing a final prefix, earns +10. */
-export function nameScore(name: SearchText, query: SearchText, minQueryLength: number): number {
-  const splitScore = splitNameScore(name.split, query.split);
-  if (
-    splitScore === 30 ||
-    (!name.joined.length && !query.joined.length) ||
-    minQueryLength > name.split.length
-  )
-    return splitScore;
+/**
+ * The strongest way `text` carries the query's words in a row. `minQueryLength` is the
+ * query's length with every joined spelling taken, so a longer query is refused at once.
+ */
+export function matchPhrase(text: SearchText, query: SearchText, minQueryLength: number): Phrase {
+  if (!query.split.length || minQueryLength > text.split.length) return PHRASE.none;
+  let best = matchSplitPhrase(text.split, query.split);
+  if (best === PHRASE.entire || (!text.joined.length && !query.joined.length)) return best;
 
-  let score = splitScore;
-  for (let start = 0; start <= name.split.length - minQueryLength; start++) {
-    const remaining = [{ nameAt: start, queryAt: 0 }];
+  for (let start = 0; start <= text.split.length - minQueryLength; start++) {
+    const remaining = [{ textAt: start, queryAt: 0 }];
     const visited = new Set<string>();
-    for (const { nameAt, queryAt } of remaining) {
-      const key = `${nameAt}:${queryAt}`;
+    for (const { textAt, queryAt } of remaining) {
+      const key = `${textAt}:${queryAt}`;
       if (visited.has(key)) continue;
       visited.add(key);
-      for (const indexed of choices(name, nameAt)) {
+      for (const indexed of choices(text, textAt)) {
         for (const needle of choices(query, queryAt)) {
-          const exact = hasExactMatch(indexed.token, needle.token);
-          if (needle.end === query.split.length) {
-            if (exact && start === 0 && indexed.end === name.split.length) return 30;
-            if (exact || indexed.token.startsWith(needle.token)) score = 10;
-          } else if (exact) {
-            remaining.push({ nameAt: indexed.end, queryAt: needle.end });
+          const whole = isWholeWord(indexed.token, needle.token);
+          if (needle.end < query.split.length) {
+            if (whole) remaining.push({ textAt: indexed.end, queryAt: needle.end });
+            continue;
           }
+          const found = whole
+            ? wholePhrase(start, indexed.end, text.split.length)
+            : indexed.token.startsWith(needle.token)
+              ? PHRASE.unfinished
+              : PHRASE.none;
+          if (found > best) best = found;
         }
       }
     }
   }
-  return score;
+  return best;
 }

@@ -518,6 +518,16 @@ describe('searchRunwaysTool content and displaced thresholds', () => {
     expect(searchRunwaysTool.input.shape.min_length_ft.description).toMatch(/full runway surface/);
     expect(searchRunwaysTool.input.shape.min_length_ft.description).toMatch(/displaced thresholds/);
   });
+
+  it('keeps min_width_ft exact and names the converted widths of metric runways', async () => {
+    const widths = async (min_width_ft: number) =>
+      (await call({ country: 'IN', min_width_ft })).structured.runways.map((r) => r.runway.widthFt);
+    expect(await widths(147)).toEqual([148, 197]);
+    expect(await widths(150)).toEqual([197]);
+    expect(searchRunwaysTool.input.shape.min_width_ft.description).toContain(
+      'Use 59, 98, 147 or 196 to include them with runways of a nominal 60, 100, 150 or 200 ft.',
+    );
+  });
 });
 
 describe('searchRunwaysTool closed type and scheduled service (#33, #35)', () => {
@@ -605,11 +615,11 @@ describe('searchRunwaysTool closed type and scheduled service (#33, #35)', () =>
     ],
     [
       { country: 'PN', include_closed_runways: true },
-      'No runways matched country=PN. Relax filters by opting in to closed airports.',
+      'No runways matched country=PN. Relax filters by dropping country.',
     ],
     [
       { country: 'PN', type: 'heliport', include_closed_runways: true },
-      'No runways matched country=PN, type=heliport. Relax filters by dropping type.',
+      'No runways matched country=PN, type=heliport. Relax filters by dropping country.',
     ],
     [
       {
@@ -625,6 +635,42 @@ describe('searchRunwaysTool closed type and scheduled service (#33, #35)', () =>
     [
       { latitude: 0, longitude: 0, radius_km: 10, lighted: true },
       'No runways matched lighted=true, within 10 km of 0, 0. Relax filters by dropping lighted, widening radius_km (max 20016), or opting in to closed airports or runways.',
+    ],
+    [
+      { country: 'US', region: 'US-WA', min_length_ft: 20_000 },
+      'No runways matched country=US, region=US-WA, min_length_ft=20000. Relax filters by lowering min_length_ft or opting in to closed airports or runways.',
+    ],
+    [
+      { country: 'us', region: ' ca-qc ', min_length_ft: 20_000, airport_code: 'SEA' },
+      'No runways matched country=us, region=ca-qc, min_length_ft=20000, within 100 km of 47.449001, -122.308998. Relax filters by dropping country or region.',
+    ],
+    [
+      { continent: 'NA', region: 'SB-CT', type: 'medium_airport' },
+      'No runways matched continent=NA, region=SB-CT, type=medium_airport. Relax filters by dropping continent or region.',
+    ],
+    [
+      { continent: 'EU', country: 'US', region: 'CA-QC' },
+      'No runways matched continent=EU, country=US, region=CA-QC. Relax filters by dropping more than one of continent, country, or region.',
+    ],
+    [
+      { country: 'FR', region: 'FR-U-A' },
+      'No runways matched country=FR, region=FR-U-A. Relax filters by dropping both country and region.',
+    ],
+    [
+      { continent: 'OC', country: 'US', region: 'US-WA' },
+      'No runways matched continent=OC, country=US, region=US-WA. Relax filters by dropping continent.',
+    ],
+    [
+      { continent: 'NA', country: 'CA' },
+      'No runways matched continent=NA, country=CA. Relax filters by dropping country or opting in to closed airports or runways.',
+    ],
+    [
+      { continent: 'OC', min_length_ft: 20_000 },
+      'No runways matched continent=OC, min_length_ft=20000. Relax filters by lowering min_length_ft, dropping continent, or opting in to closed airports or runways.',
+    ],
+    [
+      { continent: 'NA', region: 'US-WA', min_length_ft: 20_000 },
+      'No runways matched continent=NA, region=US-WA, min_length_ft=20000. Relax filters by lowering min_length_ft or opting in to closed airports or runways.',
     ],
   ])(
     'names the filters set and only remedies that could add rows for %j',

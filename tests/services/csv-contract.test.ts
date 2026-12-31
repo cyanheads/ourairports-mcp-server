@@ -6,7 +6,7 @@
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { AirportDataService } from '@/services/airport-data/airport-data-service.js';
 import { FIXTURE_DATA_DIR } from '../fixtures/load.js';
 
@@ -77,6 +77,43 @@ it.each([
   await expect(new AirportDataService(dir).load()).rejects.toThrow(
     `Missing required CSV columns in ${file}: ${column}`,
   );
+});
+
+describe('airport-edits.csv', () => {
+  const edited = async (text: string | undefined) => {
+    const dir = await copyFixture();
+    const path = join(dir, 'airport-edits.csv');
+    if (text === undefined) await rm(path);
+    else await writeFile(path, text);
+    const service = new AirportDataService(dir);
+    await service.load();
+    return (ident: string) => service.resolveByCode(ident)?.airport;
+  };
+
+  it('dates airports by id in any row order, keeping the recorded text', async () => {
+    const airport = await edited(
+      'last_updated,id\n2008-06-13T14:30:04+00:00, 5906\n 2026-12-30T16:20:11.5-08:00 ,3577\n2020-01-01T00:00:00Z,1\n',
+    );
+    expect(airport('SBGL')?.lastUpdated).toBe('2008-06-13T14:30:04+00:00');
+    expect(airport('KSEA')?.lastUpdated).toBe('2026-12-30T16:20:11.5-08:00');
+    expect(airport('KJFK')).not.toHaveProperty('lastUpdated');
+  });
+
+  it('is optional: a data directory without it loads every airport undated', async () => {
+    const airport = await edited(undefined);
+    expect(airport('KSEA')?.name).toBe('Seattle Tacoma International Airport');
+    expect(airport('KSEA')).not.toHaveProperty('lastUpdated');
+  });
+
+  it.each([
+    [
+      'id,modified\n3577,2024-04-03T14:19:11+00:00\n',
+      'Missing required CSV columns in airport-edits.csv: last_updated',
+    ],
+    ['id,last_updated\n3577,\n', 'Missing required CSV field: airport-edits.last_updated'],
+  ])('fails to load a file it cannot read dates from (%j)', async (text, message) => {
+    await expect(edited(text)).rejects.toThrow(message);
+  });
 });
 
 it.each(['id', ''])(

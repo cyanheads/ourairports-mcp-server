@@ -1,7 +1,7 @@
 /**
  * @fileoverview ourairports_search_airports — the 80% entry point. Full-text
  * and faceted search over the bundled airport corpus by name, municipality,
- * country, region, type, field elevation, or scheduled service. Returns ranked summaries with
+ * continent, country, region, type, field elevation, or scheduled service. Returns ranked summaries with
  * codes and coordinates for chaining into ourairports_get_airport. Closed
  * airports excluded unless include_closed is set or type is closed.
  * @module src/mcp-server/tools/definitions/search-airports.tool
@@ -13,6 +13,7 @@ import { pageLimit } from '@/mcp-server/tools/page-limit.js';
 import { getAirportDataService } from '@/services/airport-data/airport-data-service.js';
 import { AIRPORT_TYPES } from '@/services/airport-data/types.js';
 import {
+  AirportContinentSchema,
   AirportSummarySchema,
   CountryCodeSchema,
   DataAsOfSchema,
@@ -25,19 +26,18 @@ import {
   airportFrequency,
   frequencyMhz,
   matchedFrequencies,
-  missingFrequencyNotice,
   renderFrequency,
 } from './airport-frequency.js';
 import { elevationFilters, fieldElevation } from './field-elevation.js';
+import { orList, placeRemedy } from './place-filter.js';
 import { airportTypeRemedy, typeFilter, typeLabel } from './type-filter.js';
 
 const airportPageLimit = pageLimit(100);
-const orList = new Intl.ListFormat('en', { type: 'disjunction' });
 
 export const searchAirportsTool = tool('ourairports_search_airports', {
   title: 'Search Airports',
   description:
-    'Search the bundled OurAirports corpus by exact airport code, free text (name, municipality, keywords), and/or facets (country, region, type, field elevation, scheduled service, radio frequency). All query terms must match. Text supports forward prefixes, joined and split apostrophe and ʻokina spellings, and common abbreviations such as intl. A single exact code leads with its holders and whole-word municipality matches. Codes that are common words (THE, AND) return only their holders. Ranking favors IATA matches, then operational and larger airports. Use ourairports_get_airport for full records by code, ourairports_list_countries for valid country and region codes, and ourairports_find_airports for nearest airports. OurAirports is community-edited — not authoritative for flight operations.',
+    'Search the bundled OurAirports corpus by exact airport code, free text (name, municipality, keywords), and/or facets (continent, country, region, type, field elevation, scheduled service, radio frequency). Every query term must match, except a word for airport (airport, aeropuerto, Flughafen) and international, which a record may lack. Text supports forward prefixes, joined and split apostrophe and ʻokina spellings, initials typed together (OR Tambo), and common abbreviations such as intl. A single exact code leads with its holders and whole-word municipality matches. Codes that are common words (THE, AND) return only their holders. Other queries lead with large and medium airports that have airline service and carry the words in a row, then larger airports. Use ourairports_get_airport for full records by code, ourairports_list_countries for valid country and region codes, and ourairports_find_airports for nearest airports. OurAirports is community-edited — not authoritative for flight operations.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   errors: [
@@ -61,8 +61,9 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
       .string()
       .optional()
       .describe(
-        'Exact IATA, ICAO, GPS, local code or ident, or text from a name, municipality or keywords. Accepts spellings like Duesseldorf and Tromsoe. A trailing region or country name or code (Seattle WA USA, London UK) adds matches alongside literal text. Use facets for strict filtering. Omit to browse by facets.',
+        'Exact IATA, ICAO, GPS, local code or ident, or text from a name, municipality or keywords. Accepts spellings like Duesseldorf and Tromsoe. A trailing region or country adds matches alongside literal text, by name, short name or code, dotted or not (Seattle WA USA, Shenzhen Guangdong, Washington, D.C.). Use facets for strict filtering. Omit to browse by facets.',
       ),
+    continent: AirportContinentSchema,
     country: CountryCodeSchema,
     region: RegionCodeSchema,
     type: typeFilter(AIRPORT_TYPES).describe(
@@ -131,7 +132,7 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
       .string()
       .optional()
       .describe(
-        'Guidance for an empty page, continuation, hidden closed airports or a clamped limit.',
+        'Guidance for an empty page, continuation, hidden closed airports or a clamped limit, or how frequency_mhz was matched.',
       ),
     dataAsOf: DataAsOfSchema,
   },
@@ -150,6 +151,7 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
     const radio = airportFrequency(svc, input.frequency_mhz);
     const result = svc.search({
       ...(input.query && { query: input.query }),
+      ...(input.continent && { continent: input.continent }),
       ...(input.country && { country: input.country }),
       ...(input.region && { region: input.region }),
       ...(radio && { frequencyMatches: radio.matches }),
@@ -172,6 +174,7 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
     }
     if (result.totalMatched === 0) {
       const filters = [
+        input.continent ? `continent=${input.continent}` : null,
         input.country ? `country=${input.country}` : null,
         input.region ? `region=${input.region}` : null,
         input.min_elevation_ft !== undefined ? `min_elevation_ft=${input.min_elevation_ft}` : null,
@@ -184,25 +187,31 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
       const facets = filters.join(', ');
       if (result.noSearchableTerms) {
         notices.push(
-          `The query "${input.query}" contains no searchable terms — only common words (the, of, and) or punctuation, which the index drops. Provide a distinctive word from the airport name or municipality, or omit query and filter by country/region/type.`,
+          `The query "${input.query}" contains no searchable terms — only common words (the, of, and) or punctuation, which the index drops. Provide a distinctive word from the airport name or municipality, or omit query and filter by continent/country/region/type.`,
         );
         if (facets) notices.push(`Filters: ${facets}.`);
       } else {
         // Only remedies that could add rows: the closed opt-in can't widen a typed search.
         const remedy = airportTypeRemedy(input.type);
         const otherFacets = filters.length > (input.type ? 1 : 0);
+        const place = placeRemedy(svc, input, 'airports');
+        const verifyCodes =
+          input.country || input.region
+            ? 'verify country/region codes with ourairports_list_countries'
+            : null;
         const remedies = orList.format(
-          [
-            input.query ? 'broaden the query' : null,
-            otherFacets || remedy === 'drop' ? 'relax facets' : null,
-            remedy === 'add-closed' ? 'add closed to type' : null,
-            input.country || input.region
-              ? 'verify country/region codes with ourairports_list_countries'
-              : null,
-            input.type || input.include_closed || input.query?.trim()
-              ? null
-              : 'set include_closed if you expect a closed field',
-          ].filter((remedy) => remedy !== null),
+          (place.only
+            ? [`drop ${orList.format(place.drop)}`, verifyCodes]
+            : [
+                input.query ? 'broaden the query' : null,
+                otherFacets || remedy === 'drop' ? 'relax facets' : null,
+                remedy === 'add-closed' ? 'add closed to type' : null,
+                verifyCodes,
+                input.type || input.include_closed || input.query?.trim()
+                  ? null
+                  : 'set include_closed if you expect a closed field',
+              ]
+          ).filter((remedy) => remedy !== null),
         );
         notices.push(
           `No ${result.closedMatchCount ? 'open ' : ''}airports matched${input.query ? ` "${input.query}"` : ''}${facets ? ` with ${facets}` : ''}.`,
@@ -212,7 +221,7 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
       }
     } else if (shown === 0) {
       notices.push(
-        `Offset ${input.offset} is past the ${result.totalMatched} matching airports. Use a smaller offset to see results.`,
+        `Offset ${input.offset} is past the ${result.totalMatched} matching airport${result.totalMatched === 1 ? '' : 's'}. Use a smaller offset to see results.`,
       );
     }
     if (result.closedMatchCount) {
@@ -223,9 +232,9 @@ export const searchAirportsTool = tool('ourairports_search_airports', {
         `${closedMatchCount} closed ${matches}. Set include_closed to true to include ${closedMatchCount === 1 ? 'it' : 'them'}.`,
       );
     }
-    if (radio?.notice) notices.push(radio.notice);
-    if (input.frequency_mhz !== undefined && result.totalMatched === 0) {
-      notices.push(missingFrequencyNotice(input.frequency_mhz));
+    if (radio) {
+      const shownIds = result.airports.map(({ id }) => id);
+      notices.push(...radio.notices(shownIds, result.totalMatched));
     }
     if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
     ctx.enrich({ dataAsOf: svc.dataAsOf });

@@ -39,6 +39,23 @@ async function loadNavaidFixture() {
         '99010,,B2,Beach,NDB,350,0,0,,CA,,,,,,,,,,KDET',
         '99011,,B3,Beach North,NDB,350,0,0,,CA,,,,,,,,,,',
         '99012,,B4,Beach South,DME,113000,0,0,,CA,,,,,,,,,,',
+        // NDBs from 108 to 136 kHz share their digits with VOR frequencies in MHz.
+        '99013,,LS,Lymanske,NDB,116,46.6,29.9,,UA,,,,,,,,,,',
+        '99014,,AR,Arkalyk,NDB,108,50.3,66.9,,KZ,,,,,,,,,,',
+        '99015,,MO,Morozovsk,NDB,136,48.3,41.8,,RU,,,,,,,,,,',
+        '99016,,KU,Kumertau,NDB,137,52.8,55.8,,RU,,,,,,,,,,',
+        // Names shared across types, and recorded names and an ident that hold a type word.
+        '99017,,HMQ,Homer,NDB,235,0,0,,BR,,,,,,,,,,',
+        '99018,,HOM,Homer,VOR-DME,114600,0,0,,BR,114600,,,,,,,,,',
+        '99019,,HO2,Homer North,VOR,114700,0,0,,BR,,,,,,,,,,',
+        '99020,,HO3,Homer South,NDB,236,0,0,,BR,,,,,,,,,,',
+        '99021,,OLM,Olimbos,VOR-DME,114800,0,0,,GR,114800,,,,,,,,,',
+        '99022,,OLM,Olmedo,NDB,237,0,0,,ES,,,,,,,,,,',
+        '99023,,TAC,Tacloban,VOR-DME,115900,0,0,,PH,115900,,,,,,,,,',
+        '99024,,RDM,Rotterdam,VOR-DME,110400,0,0,,NL,110400,,,,,,,,,',
+        '99025,,PS,Rotterdam Locator,NDB,369,0,0,,NL,,,,,,,,,,',
+        '99026,,D,Inner Beacon,NDB,238,0,0,,IN,,,,,,,,,,',
+        '99027,,VKT,Vorkuta,NDB,239,0,0,,RU,,,,,,,,,,',
       ].join('\n'),
     );
     const service = new AirportDataService(dir);
@@ -450,7 +467,7 @@ it.each([
 it.each([
   [
     {},
-    'Supply latitude/longitude, airport_code, ident, or name. For geography mode, supply country or region or both.',
+    'Supply latitude/longitude, airport_code, ident, name, or frequency_khz. For geography mode, supply country or region or both.',
   ],
   [
     { latitude: 0, longitude: 0, airport_code: 'KSEA' },
@@ -470,6 +487,305 @@ it.each([
   });
   expect(JSON.stringify(result.content)).toContain(message);
   expect(JSON.stringify(result.content)).toContain('exactly one mode');
+});
+
+/** One call through the contract, with its joined text and the idents it returned. */
+async function find(input: Record<string, unknown>) {
+  const result = await wireCall(findNavaidsTool, input);
+  const text = result.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n');
+  const data = result.structuredContent as {
+    mode: string;
+    navaids: { id: number; ident: string; distanceKm: number | null; bearingDeg: number | null }[];
+    totalCount: number;
+    nextOffset?: number;
+    notice?: string;
+  };
+  return { data, text, idents: data.navaids?.map((n) => n.ident) };
+}
+
+const KHZ_EXAMPLES = 'frequency_khz is in kHz, such as 281 for an NDB or 112300 for 112.3 MHz.';
+
+it.each([
+  [{ frequency_khz: 116800 }, 'frequency', ['SEA', 'BIK']],
+  [{ frequency_khz: 116800, name: '' }, 'frequency', ['SEA', 'BIK']],
+  [{ frequency_khz: 116800, type: 'VORTAC' }, 'frequency', ['SEA']],
+  [{ frequency_khz: 250 }, 'frequency', ['2J']],
+  [{ frequency_khz: 109700 }, 'frequency', ['2J']], // the DME side of the same NDB-DME
+  [{ frequency_khz: 116800, country: 'us' }, 'geography', ['SEA']],
+  [{ frequency_khz: 116800, region: 'US-WA' }, 'geography', ['SEA']],
+  [
+    { frequency_khz: 116800, latitude: 47.45, longitude: -122.31, radius_km: 200 },
+    'coordinate',
+    ['SEA'],
+  ],
+  [{ frequency_khz: 112300, airport_code: 'KJFK' }, 'airport', ['CRI']],
+  [{ frequency_khz: 116800, ident: 'BIK' }, 'ident', ['BIK']],
+  [{ frequency_khz: 330, name: 'leon' }, 'name', ['LEN']],
+] as const)('finds navaids on a frequency with %j', async (input, mode, expected) => {
+  const { data, text, idents } = await find(input);
+  expect(data).toMatchObject({ mode, totalCount: expected.length });
+  expect(data).not.toHaveProperty('notice');
+  expect(idents).toEqual(expected);
+  const located = mode === 'coordinate' || mode === 'airport';
+  expect(data.navaids.every((n) => (n.distanceKm !== null) === located)).toBe(true);
+  expect(text).toContain(`**Mode:** ${mode} |`);
+  for (const ident of expected) expect(text).toContain(`**${ident} — `);
+});
+
+it('counts only aids on the frequency in the country and region omission notices', async () => {
+  const region = await find({ frequency_khz: 350, country: 'CA', region: 'US-MI' });
+  expect(region.idents).toEqual(['BP', 'B2']);
+  const noCountry = 'Excluded 1 otherwise matching navaid with no recorded country.';
+  const noRegion =
+    'Excluded 2 CA navaids on 350 kHz matching the other filters without a known associated airport region.';
+  expect(region.data.notice).toBe(`${noCountry} ${noRegion}`);
+  expect(region.text).toContain(noRegion);
+  expect((await find({ frequency_khz: 350, country: 'IN' })).data.notice).toBe(noCountry);
+  expect((await find({ frequency_khz: 332, country: 'US' })).data).not.toHaveProperty('notice');
+});
+
+it.each([
+  [{ frequency_khz: 281000 }, `No navaids are recorded on 281000 kHz. ${KHZ_EXAMPLES}`],
+  [
+    { frequency_khz: 116800, type: 'NDB' },
+    `No navaids of type NDB are recorded on 116800 kHz. Drop type to match 2 navaids. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 999, region: 'US-WA' },
+    `No navaids matched these filters. Drop frequency_khz to match 2 navaids. ${KHZ_EXAMPLES} Filters: region=US-WA, frequency_khz=999.`,
+  ],
+  [
+    { frequency_khz: 999, latitude: 47.45, longitude: -122.31, radius_km: 200 },
+    `No navaids within 200 km of 47.45, -122.31 on 999 kHz. Widen radius_km (max 20016) and retry. Drop frequency_khz to match 2 navaids. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 999, latitude: 47.45, longitude: -122.31, radius_km: 20016 },
+    `No navaids within 20016 km of 47.45, -122.31 on 999 kHz. Drop frequency_khz to match 49 navaids. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 999, airport_code: 'KSEA' },
+    `No associated navaids on 999 kHz for KSEA. Drop frequency_khz to match 1 navaid. Try coordinate mode around 47.449001, -122.308998 to find nearby enroute navaids. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 116800, airport_code: 'KSEA', radius_km: 1 },
+    `No associated navaids on 116800 kHz within 1 km of the KSEA reference point. Drop radius_km to match 1 navaid. Try coordinate mode to include navaids without this association. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 281, airport_code: '00AA' },
+    `Airport 00AA was found but has no associated navaids in the dataset. Many small fields have none; try coordinate mode around 38.704022, -101.473911 to find nearby enroute navaids. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 113000, ident: 'SEA' },
+    `No navaids matched ident "SEA" on 113000 kHz. Drop frequency_khz to match 1 navaid. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 116800, ident: 'SEA', type: 'NDB' },
+    `No navaids matched ident "SEA" of type NDB on 116800 kHz. Drop type to match 1 navaid. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 113000, ident: 'SEA', type: 'NDB', country: 'CA' },
+    `No navaids matched ident "SEA" of type NDB on 113000 kHz with these filters. Drop frequency_khz, type, and country to match 1 navaid. ${KHZ_EXAMPLES} Filters: country=CA, type=NDB, frequency_khz=113000.`,
+  ],
+  [
+    { frequency_khz: 281, ident: 'unknownzz' },
+    `No navaids matched ident "unknownzz" on 281 kHz. Verify the navaid ident; use airport_code only for an airport identifier. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 999, name: 'Leon' },
+    `No navaids matched name "Leon" on 999 kHz. Drop frequency_khz to match 2 navaids. ${KHZ_EXAMPLES}`,
+  ],
+  [
+    { frequency_khz: 112 },
+    'No navaids are recorded on 112 kHz. frequency_khz 112 means 112 kHz. A VOR, DME or TACAN on 112 MHz is 112000.',
+  ],
+] as const)('explains the empty result of %j', async (input, notice) => {
+  const { data, text } = await find(input);
+  expect(data).toMatchObject({ totalCount: 0, navaids: [], notice });
+  expect(text.replaceAll('\\', '')).toContain(notice);
+});
+
+it.each([
+  [{ ident: 'SEA', type: 'NDB' }, 'of type NDB. Drop type to match 1 navaid.'],
+  [{ name: 'Leon', country: 'US' }, 'Drop country to match 2 navaids.'],
+  [{ airport_code: 'KSEA', type: 'NDB' }, 'in the dataset. Drop type to match 1 navaid.'],
+  [
+    { airport_code: 'KJFK', type: 'VOR-DME', radius_km: 2 },
+    'Drop type to match 1 navaid or radius_km to match 1 navaid.',
+  ],
+  [
+    { country: 'ES', region: 'US-WA' },
+    'Drop country to match 2 navaids or region to match 3 navaids.',
+  ],
+])('names each filter that emptied %j', async (input, remedy) => {
+  const { data, text } = await find(input);
+  expect(data).toMatchObject({ totalCount: 0, notice: expect.stringContaining(remedy) });
+  expect(data.notice).not.toMatch(/Verify|Try a word|Many small fields|Check the navaid/);
+  expect(text).toContain(remedy);
+});
+
+it.each([
+  [107, [], false],
+  [108, ['AR'], true],
+  [116, ['LS'], true],
+  [136, ['MO'], true],
+  [137, ['KU'], false],
+] as const)('says how %s kHz reads as MHz only from 108 to 136', async (khz, expected, stated) => {
+  const { data, text, idents } = await find({ frequency_khz: khz });
+  expect(idents).toEqual(expected);
+  const sentence = `frequency_khz ${khz} means ${khz} kHz. A VOR, DME or TACAN on ${khz} MHz is ${khz}000.`;
+  if (stated) expect(data.notice).toBe(sentence);
+  else expect(data.notice ?? '').not.toContain('means');
+  expect(text.replaceAll('\\', '').includes(sentence)).toBe(stated);
+});
+
+it.each([
+  [116.8, 'Multiply MHz by 1,000 (112.3 MHz is 112300).'],
+  [332.5, 'Multiply MHz by 1,000 (112.3 MHz is 112300).'],
+  [0, 'expected number to be >0'],
+  [-1, 'expected number to be >0'],
+])('rejects frequency_khz %s', async (frequency_khz, message) => {
+  const result = await wireCall(findNavaidsTool, { frequency_khz });
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { message: expect.stringContaining(message), data: { reason: 'invalid_arguments' } },
+  });
+  expect(JSON.stringify(result.content)).toContain(message);
+});
+
+it('keeps type alone a mode conflict that offers frequency_khz', async () => {
+  const result = await wireCall(findNavaidsTool, { type: 'TACAN' });
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      message: expect.stringContaining('frequency_khz'),
+      data: {
+        reason: 'mode_conflict',
+        recovery: { hint: expect.stringContaining('frequency_khz') },
+      },
+    },
+  });
+  expect(JSON.stringify(result.content)).toMatch(/frequency_khz.*Recovery:.*frequency_khz/);
+});
+
+/** The notice for type words left out of a name or ident. */
+const ignoredNotice = (input: 'ident' | 'name', words: string, plural = false) =>
+  `Ignored ${words} in ${input} as ${plural ? 'navaid type words' : 'a navaid type word'}. Only the type input filters by type.`;
+
+it.each([
+  [{ name: 'Seattle VORTAC' }, ['SEA'], '"VORTAC"', false],
+  [{ name: 'seattle vor/tac' }, ['SEA'], '"vor" and "tac"', true],
+  [{ name: 'Canarsie VOR' }, ['CRI'], '"VOR"', false],
+  [{ name: 'Canarsie DVOR/DME' }, ['CRI'], '"DVOR" and "DME"', true],
+  [{ name: 'Leon radio beacon' }, ['LEN', 'EON'], '"radio" and "beacon"', true],
+  // Whole names stay ahead of partial ones, and the named type leads within each group.
+  [{ name: 'Homer VOR' }, ['HOM', 'HMQ', 'HO2', 'HO3'], '"VOR"', false],
+  [{ name: 'Homer NDB' }, ['HMQ', 'HOM', 'HO3', 'HO2'], '"NDB"', false],
+  [{ name: 'Homer VOR beacon' }, ['HOM', 'HMQ', 'HO2', 'HO3'], '"VOR" and "beacon"', true],
+  [{ name: 'Rotterdam VOR' }, ['RDM', 'PS'], '"VOR"', false],
+  [{ ident: 'SEA VORTAC' }, ['SEA'], '"VORTAC"', false],
+  [{ ident: 'VOR-DME cri' }, ['CRI'], '"VOR" and "DME"', true],
+  [{ ident: 'TAC VOR' }, ['TAC'], '"VOR"', false],
+] as const)('leaves the type words out of %j', async (input, expected, words, plural) => {
+  const { data, text, idents } = await find(input);
+  expect(idents).toEqual(expected);
+  const notice = ignoredNotice('name' in input ? 'name' : 'ident', words, plural);
+  expect(data).toMatchObject({ totalCount: expected.length, notice });
+  expect(text).toContain(notice);
+});
+
+it.each([
+  ['OLM NDB', ['Olmedo', 'Olimbos']],
+  ['OLM VOR', ['Olimbos', 'Olmedo']],
+  ['OLM', ['Olimbos', 'Olmedo']],
+])('ranks the holders of an ident by the type in %s', async (ident, names) => {
+  const { data, text } = await find({ ident });
+  expect(data.navaids).toMatchObject(names.map((name) => ({ name })));
+  expect(text.indexOf(`— ${names[0]}`)).toBeLessThan(text.indexOf(`— ${names[1]}`));
+});
+
+it.each([
+  [{ name: 'Rotterdam Locator' }, ['PS']],
+  [{ name: 'Inner Beacon' }, ['D']],
+  [{ name: 'Vorkuta VOR' }, ['VKT']],
+  [{ name: 'Homer' }, ['HMQ', 'HOM', 'HO2', 'HO3']],
+  [{ ident: 'TAC' }, ['TAC']],
+  [{ ident: 'DME' }, []],
+  [{ name: 'VORTAC' }, []],
+  [{ name: 'Seattle ILS' }, []],
+] as const)('matches %j as typed', async (input, expected) => {
+  const { data, text, idents } = await find(input);
+  expect(idents).toEqual(expected);
+  expect(data.notice ?? '').not.toContain('Ignored');
+  expect(text).not.toContain('Ignored');
+});
+
+it('keeps the ignored words, order and total on later pages', async () => {
+  const ignored = ignoredNotice('name', '"VOR"');
+  const query = { name: 'Homer VOR', limit: 1 };
+  const more = (offset: number) =>
+    `${ignored} Continue with offset ${offset} (nextOffset) and the same query to read more navaids.`;
+  for (const [offset, expected, notice] of [
+    [0, ['HOM'], more(1)],
+    [1, ['HMQ'], more(2)],
+    [3, ['HO3'], ignored],
+    [
+      4,
+      [],
+      `${ignored} The offset 4 is past the 4 matching navaids. Retry with offset 0 or a previous nextOffset.`,
+    ],
+  ] as const) {
+    const { data, idents } = await find({ ...query, offset });
+    expect(idents).toEqual(expected);
+    expect(data).toMatchObject({ totalCount: 4, notice });
+  }
+});
+
+it.each([
+  [
+    { name: 'Canarsie VOR', type: 'VOR' },
+    `${ignoredNotice('name', '"VOR"')} No navaids matched name "Canarsie VOR" of type VOR. Drop type to match 1 navaid.`,
+  ],
+  [
+    { ident: 'SEA VORTAC', country: 'CA' },
+    `${ignoredNotice('ident', '"VORTAC"')} No navaids matched ident "SEA VORTAC" with these filters. Drop country to match 1 navaid. Filters: country=CA.`,
+  ],
+  [
+    { name: 'Nowhere VOR' },
+    `${ignoredNotice('name', '"VOR"')} No navaids matched name "Nowhere VOR". Try a word or prefix from the navaid name.`,
+  ],
+  [
+    { name: 'Seattle VORTAC', frequency_khz: 113000 },
+    `${ignoredNotice('name', '"VORTAC"')} No navaids matched name "Seattle VORTAC" on 113000 kHz. Drop frequency_khz to match 1 navaid. ${KHZ_EXAMPLES}`,
+  ],
+] as const)('says the type word was ignored when %j finds nothing', async (input, notice) => {
+  const { data, text } = await find(input);
+  expect(data).toMatchObject({ totalCount: 0, navaids: [], notice });
+  expect(text.replaceAll('\\', '')).toContain(notice);
+});
+
+it.each([
+  [{ ident: 'Seattle VORTAC' }, 'name', 'SEA'],
+  [{ ident: 'Seattle VORTAC', region: 'US-WA', frequency_khz: 116800 }, 'name', 'SEA'],
+  [{ name: 'JFK VOR' }, 'ident', 'JFK'],
+  [{ name: 'JFK' }, 'ident', 'JFK'],
+  [{ name: 'CRI VOR', type: 'VOR-DME', country: 'US' }, 'ident', 'CRI'],
+] as const)(
+  'suggests the other input for %j, which finds the navaid',
+  async (input, other, found) => {
+    const { data, text } = await find(input);
+    const { ident, name, ...filters } = input as Record<string, unknown>;
+    const typed = other === 'name' ? 'ident' : 'name';
+    const sentence = `Try ${other} instead of ${typed} with offset 0`;
+    expect(data).toMatchObject({ totalCount: 0, notice: expect.stringContaining(sentence) });
+    expect(text).toContain(sentence);
+    const suggested = await find({ ...filters, [other]: ident ?? name });
+    expect(suggested.idents).toContain(found);
+  },
+);
+
+it('suggests no ident that the other filters exclude', async () => {
+  const { data } = await find({ name: 'JFK VOR', type: 'VOR' });
+  expect(data.notice).toContain('Try a word or prefix from the navaid name');
+  expect(data.notice).not.toContain('Try ident');
 });
 
 it.each([{ latitude: 0, longitude: 0 }, { airport_code: ' ksea ' }])(
@@ -549,7 +865,9 @@ toolContractSuite(findNavaidsTool, {
           truncated: true,
           shown: 1,
           cap: 1,
-          resolutionNote: expect.stringMatching(/^Resolved via iata_code\./),
+          resolutionNote: expect.stringMatching(
+            /^Resolved via iata_code to León Airport \(LELN, ES\)\./,
+          ),
         });
       },
     },

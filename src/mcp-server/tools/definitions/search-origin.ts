@@ -35,7 +35,7 @@ export const originResolutionNote = z
   .string()
   .optional()
   .describe(
-    'When airport_code has multiple holders, explains the selected origin and identifies the other holders.',
+    'Present when airport_code has multiple holders. Names the airport used as the search center, says if it is closed, explains why it won, and identifies the other holders.',
   );
 
 /** Reject incompatible selectors before looking up a code. */

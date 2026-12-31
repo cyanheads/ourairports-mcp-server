@@ -14,12 +14,12 @@ import {
   DataAsOfSchema,
   renderAirportLines,
   toAirportSummary,
+  unknownCode,
 } from './_schemas.js';
 import {
   airportFrequency,
   frequencyMhz,
   matchedFrequencies,
-  missingFrequencyNotice,
   renderFrequency,
 } from './airport-frequency.js';
 import { originFields, originResolutionNote, searchOrigin } from './search-origin.js';
@@ -133,7 +133,9 @@ export const findAirportsTool = tool('ourairports_find_airports', {
     notice: z
       .string()
       .optional()
-      .describe('Guidance for an empty page, continuation, or a clamped limit.'),
+      .describe(
+        'Guidance for an empty page, continuation, a clamped limit, or how frequency_mhz was matched.',
+      ),
     dataAsOf: DataAsOfSchema,
   },
 
@@ -142,11 +144,8 @@ export const findAirportsTool = tool('ourairports_find_airports', {
   handler(input, ctx) {
     const svc = getAirportDataService();
     const origin = searchOrigin(svc, input);
-    if (origin.kind === 'unknown') {
-      throw ctx.fail('unknown_code', `No airport found for airport_code "${origin.code}".`, {
-        code: origin.code,
-      });
-    }
+    if (origin.kind === 'unknown')
+      throw ctx.fail('unknown_code', ...unknownCode(svc, 'airport_code', origin.code));
     if (origin.kind !== 'point') throw ctx.fail('mode_conflict');
     if (origin.resolutionNote) ctx.enrich({ resolutionNote: origin.resolutionNote });
     const { limit, notice: clampNotice } = airportPageLimit.resolve(input.limit, ctx);
@@ -187,12 +186,12 @@ export const findAirportsTool = tool('ourairports_find_airports', {
         notices.push('Set include_closed to include closed airports.');
     } else if (hits.length === 0) {
       notices.push(
-        `Offset ${input.offset} is past the ${totalMatched} matching airports. Use a smaller offset to see results.`,
+        `Offset ${input.offset} is past the ${totalMatched} matching airport${totalMatched === 1 ? '' : 's'}. Use a smaller offset to see results.`,
       );
     }
-    if (radio?.notice) notices.push(radio.notice);
-    if (input.frequency_mhz !== undefined && totalMatched === 0) {
-      notices.push(missingFrequencyNotice(input.frequency_mhz));
+    if (radio) {
+      const shownIds = hits.map(({ airport }) => airport.id);
+      notices.push(...radio.notices(shownIds, totalMatched));
     }
     if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
     ctx.enrich({ dataAsOf: svc.dataAsOf });

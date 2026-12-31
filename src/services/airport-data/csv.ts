@@ -10,10 +10,13 @@
  * as soon as it is parsed, reusing a single cell buffer and a single row view.
  * It never builds the whole `string[][]` or a `Record<string,string>` per row,
  * so parsing the 12.6 MB airports.csv holds one row's cells live — not 85k row
- * objects and their strings stacked on top of the raw file. Cells are built by
- * character accumulation (flat, self-owned strings) rather than by slicing the
- * raw buffer — a slice-view would pin the whole multi-MB file string alive for
- * as long as any parsed field is retained, re-inflating the steady-state heap.
+ * objects and their strings stacked on top of the raw file.
+ *
+ * Cells are built by appending characters, never by slicing the file text: one
+ * retained slice would keep the whole multi-MB file in memory. The runtime holds
+ * an appended string as a chain of its pieces until something reads it, about 800
+ * bytes for a 25-character cell on Bun. The helpers below trim, which reads the
+ * cell and leaves a flat string, so retain a helper's result, never the raw cell.
  * @module src/services/airport-data/csv
  */
 

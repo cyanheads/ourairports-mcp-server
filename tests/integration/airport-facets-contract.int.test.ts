@@ -28,8 +28,8 @@ const seattle = { latitude: 47.45, longitude: -122.31 };
 
 describe('empty form fields at the tool boundary', () => {
   for (const [definition, args, keys] of [
-    [searchAirportsTool, { country: 'US' }, ['type']],
-    [searchRunwaysTool, { country: 'US' }, ['type', 'surface', 'sort']],
+    [searchAirportsTool, { country: 'US' }, ['type', 'continent']],
+    [searchRunwaysTool, { country: 'US' }, ['type', 'surface', 'sort', 'continent']],
     [findAirportsTool, seattle, ['type']],
     [findNavaidsTool, { country: 'US' }, ['type', 'ident', 'airport_code']],
     [listCountriesTool, { country: 'US' }, ['continent']],
@@ -177,7 +177,10 @@ describe('empty results suggest only filters that can widen the search', () => {
   for (const [tool, args] of [
     [searchAirportsTool, { query: 'zzznotaplace' }],
     [findAirportsTool, { latitude: 0, longitude: 0 }],
-    [searchRunwaysTool, { country: 'PN', surface_class: classes, include_closed_runways: true }],
+    [
+      searchRunwaysTool,
+      { latitude: 0, longitude: 0, surface_class: classes, include_closed_runways: true },
+    ],
   ] as const) {
     it(`${tool.name} echoes an exhaustive selection without suggesting its removal`, async () => {
       const result = await wireCall(tool, { ...args, type: [...open, 'closed'] });
@@ -191,14 +194,16 @@ describe('empty results suggest only filters that can widen the search', () => {
 
   it('drops zero minimums and single characters, preserving useful partial alternatives', async () => {
     const result = await wireCall(searchRunwaysTool, {
-      country: 'PN',
+      latitude: 0,
+      longitude: 0,
       surface_class: classes,
       surface: ['g', 'x'],
       min_length_ft: 0,
       min_width_ft: 0,
     });
     const partial = await wireCall(searchRunwaysTool, {
-      country: 'PN',
+      latitude: 0,
+      longitude: 0,
       surface_class: classes.slice(1),
       surface: ['g', 'xyz'],
       min_length_ft: 2,
@@ -220,14 +225,14 @@ describe('empty results suggest only filters that can widen the search', () => {
     { name: 'unknownzz' },
     { latitude: 0, longitude: 0 },
   ]) {
-    it(`distinguishes full and partial navaid types for ${JSON.stringify(args)}`, async () => {
+    it(`never suggests dropping a navaid type that can't help ${JSON.stringify(args)}`, async () => {
       const type = ['NDB', 'VOR', 'VOR-DME', 'VORTAC', 'TACAN', 'DME', 'NDB-DME'];
       const full = await wireCall(findNavaidsTool, { ...args, type });
       const partial = await wireCall(findNavaidsTool, { ...args, type: type.slice(1) });
       for (const key of ['structuredContent', 'content'] as const) {
         expect(JSON.stringify(full[key])).toContain('NDB-DME');
-        expect(JSON.stringify(full[key])).not.toMatch(/drop the type|remove filters/i);
-        expect(JSON.stringify(partial[key])).toMatch(/drop the type|remove filters/i);
+        for (const result of [full, partial])
+          expect(JSON.stringify(result[key])).not.toMatch(/drop|remove filters/i);
       }
     });
   }
@@ -497,6 +502,79 @@ describe('closed type and scheduled service across the airport-facet tools (#33,
         runToolContract(findAirportsTool, { ...ANKANG, scheduled_service: false }),
       ]),
     ).toEqual([44, 19, 25, 20, 1, 9, 9, 3, 2, 1]);
+  });
+});
+
+describe('continent across airport and runway search', () => {
+  it.each([
+    [searchAirportsTool, 21, 'KJFK', 'PALU'],
+    [searchRunwaysTool, 5, 'KSEA', 'KBFI'],
+  ] as const)('$name filters before counting and paging', async (tool, total, first, last) => {
+    const page = await wireCall(tool, { continent: 'NA', limit: 1 });
+    expect(page.structuredContent).toMatchObject({ totalCount: total, nextOffset: 1 });
+    expect(JSON.stringify(page.content)).toContain(`(ident ${first},`);
+    expect(JSON.stringify(page.content)).toContain('continent NA');
+    const folded = await wireCall(tool, { continent: 'na', limit: 1 });
+    expect(folded.structuredContent).toEqual(page.structuredContent);
+    expect(folded.content).toEqual(page.content);
+    const all = await wireCall(tool, { continent: 'NA', limit: 100 });
+    expect(JSON.stringify(all.content)).toContain(`(ident ${last},`);
+    expect(JSON.stringify(all.content)).not.toMatch(/continent (?!NA)/);
+    const past = await wireCall(tool, { continent: 'NA', offset: total });
+    expect(past.structuredContent).toMatchObject({
+      totalCount: total,
+      notice: expect.stringContaining('past'),
+    });
+    for (const continent of ['Africa', 'XX', ' ', ['NA']]) {
+      const rejected = await wireCall(tool, { continent });
+      expect(rejected.structuredContent).toMatchObject({ error: { code: -32602 } });
+      expect(JSON.stringify(rejected.content)).toMatch(/continent.*AF.*SA/);
+    }
+  });
+
+  it('combines with every other facet and the hidden closed count', async () => {
+    const airports = await wireCall(searchAirportsTool, {
+      continent: 'OC',
+      country: 'sb',
+      region: 'SB-CT',
+      scheduled_service: true,
+      type: ['medium_airport', 'closed'],
+      min_elevation_ft: 28,
+    });
+    expect(airports.structuredContent).toMatchObject({
+      totalCount: 1,
+      airports: [{ ident: 'AGGH', continent: 'OC' }],
+    });
+    const runways = await wireCall(searchRunwaysTool, {
+      continent: 'AS',
+      airport_code: 'VIDP',
+      surface: 'asp',
+      sort: 'length_desc',
+      limit: 1,
+    });
+    expect(runways.structuredContent).toMatchObject({
+      totalCount: 2,
+      airportCount: 1,
+      runways: [{ airport: { ident: 'VIDP' }, runway: { lengthFt: 14534 } }],
+    });
+    const hidden = await wireCall(searchAirportsTool, { query: 'Etchemin', continent: 'NA' });
+    expect(hidden.structuredContent).toMatchObject({ totalCount: 0, closedMatchCount: 1 });
+    expect(JSON.stringify(hidden.content)).toContain('1 closed airport also matches');
+    const elsewhere = await wireCall(searchAirportsTool, { query: 'Etchemin', continent: 'EU' });
+    expect(elsewhere.structuredContent).toMatchObject({ totalCount: 0 });
+    expect(elsewhere.structuredContent).not.toHaveProperty('closedMatchCount');
+  });
+
+  it('says the searches read the airport and the country list reads the country', () => {
+    const airport = searchAirportsTool.input.shape.continent.description;
+    expect(airport).toContain('OC (Oceania)');
+    expect(airport).toContain('ourairports_list_countries, which groups by country');
+    expect(searchRunwaysTool.input.shape.continent.description).toBe(airport);
+    expect(listCountriesTool.input.shape.continent.description).toBe(
+      'Restrict to one continent: AF (Africa), AN (Antarctica), AS (Asia), EU (Europe), NA (North America), OC (Oceania), SA (South America).',
+    );
+    expect(findAirportsTool.input.shape).not.toHaveProperty('continent');
+    expect(findNavaidsTool.input.shape).not.toHaveProperty('continent');
   });
 });
 

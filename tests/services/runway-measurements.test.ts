@@ -26,6 +26,9 @@ try {
       '990005,3577,KSEA,1,2,,1,0',
       '990006,3577,KSEA,2,2,MAC,0,0',
       '990007,3577,KSEA,3,2,PEM,0,0',
+      '990008,26555,VIDP,4,,Pi\u00e7arra,0,0',
+      '990009,26555,VIDP,4,,GRVL/PIC\u0327,0,0',
+      '990010,26555,VIDP,4,,Picarra gravel,0,0',
       '',
     ].join('\n'),
   );
@@ -153,6 +156,23 @@ it('excludes unknowns from each minimum independently, even at zero', () => {
       matches: [{ runway: { id: 990002 } }],
     });
   }
+});
+
+it.each([
+  ['picarra', [990008, 990010]],
+  ['Pi\u00e7arra', [990008, 990010]],
+  ['PIC\u0327ARRA', [990008, 990010]],
+  ['pi\u00e7', [990008, 990009, 990010]],
+  [' pic ', [990008, 990009, 990010]],
+  ['arra grav', [990010]],
+  // Marks alone name no surface, whatever else they are listed with.
+  ['\u0327', []],
+  ['\u00b4', []],
+  [['\u0327', 'grvl/'], [990009]],
+] as const)('compares the surface fragment %j without accents on either side', (surface, ids) => {
+  const { matches, totalMatched } = service.searchRunways({ ...filters, surface, country: 'IN' });
+  expect(matches.map(({ runway }) => runway.id)).toEqual(ids);
+  expect(totalMatched).toBe(ids.length);
 });
 
 it('retains each radio type without interpreting it as a frequency', () => {

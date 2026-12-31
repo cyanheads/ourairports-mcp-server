@@ -15,7 +15,7 @@ const ServerConfigSchema = z.object({
     .string()
     .optional()
     .describe(
-      'Directory holding the six OurAirports CSV files and their `snapshot.json` provenance record. Defaults to the bundled `data/` directory inside the package. Overridable to point at a fresher local data drop; a drop without `snapshot.json` reports `dataAsOf: null`.',
+      'Directory holding the six OurAirports CSV files, the airport edit dates in `airport-edits.csv` and the `snapshot.json` provenance record. Defaults to the bundled `data/` directory inside the package. Overridable to point at a fresher local data drop; a drop without `snapshot.json` reports `dataAsOf: null`, and one without `airport-edits.csv` reports `lastUpdated: null`.',
     ),
   defaultSearchLimit: z.coerce
     .number()

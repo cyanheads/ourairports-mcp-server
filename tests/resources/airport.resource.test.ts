@@ -77,6 +77,17 @@ describe('airportResource runway thresholds and resolution note', () => {
     });
   });
 
+  it('carries the edit date and OurAirports page, null for an airport without a date', async () => {
+    expect((await read('KSEA')).airport).toMatchObject({
+      lastUpdated: '2024-04-03T14:19:11+00:00',
+      sourceUrl: 'https://ourairports.com/airports/KSEA/',
+    });
+    expect((await read('00AA')).airport).toMatchObject({
+      lastUpdated: null,
+      sourceUrl: 'https://ourairports.com/airports/00AA/',
+    });
+  });
+
   it('exposes displaced thresholds through RunwaySchema (VIDP 271000), null when not recorded', async () => {
     const result = await read('VIDP');
     expect(result.runways.find((r) => r.id === 271000)).toMatchObject({
@@ -124,6 +135,14 @@ describe('airportResource runway thresholds and resolution note', () => {
   );
 
   it('names the IATA owner an ident shadows (GIG → SBGL)', async () => {
-    expect((await read('GIG')).resolutionNote).toContain('1 other airport: SBGL (BR, iata_code)');
+    expect((await read('GIG')).resolutionNote).toContain(
+      '1 other airport: Rio Galeão – Tom Jobim International Airport (SBGL, BR, iata_code)',
+    );
+  });
+
+  it('says a shared code selects a closed airport (LGTL)', async () => {
+    expect((await read('LGTL')).resolutionNote).toMatch(
+      /^Resolved via ident to Kasteli International Airport\(Under Construction\) \(LGTL, GR\), which is closed\. /,
+    );
   });
 });

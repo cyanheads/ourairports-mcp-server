@@ -19,6 +19,15 @@ const { service: svc, cleanup } = await loadExtendedAirportFixture([
   '987603,DATEWEST,small_airport,West,0,-180,,NA,US,US-WA,,no,,,,,,,',
   '987604,NEAR,small_airport,Nearby,0,0.000001,,NA,US,US-WA,,no,,,,,,,',
   '987605,NORTH,small_airport,North Pole,90,140,,NA,US,US-WA,,no,,,,,,,',
+  '987611,SHUT,closed,"Old Field, North",1,1,,NA,US,US-WA,,no,,,,,,,',
+  '987612,SHUT-2,closed,Older Field,1,2,,NA,,,,no,,,SHUT,,,,',
+  '987613,SHUT-3,small_airport,New Field,1,3,,NA,US,US-WA,,no,,,,SHUT,,,',
+  '987614,GONE,closed,Lost Field,2,1,,NA,US,US-WA,,no,,,,,,,',
+  '987615,GONE-2,closed,Lost Field Annex,2,2,,NA,US,US-WA,,no,,,GONE,,,,',
+  '987616,TICK,small_airport,Fazenda Pingo d`Água Airport,3,1,,SA,BR,BR-MT,,no,,,,,,,',
+  '987617,TICK-2,closed,Tick *Annex*,3,2,,SA,BR,BR-MT,,no,,,TICK,,,,',
+  // The fixture's Nellis TACAN serves KLSV and sits exactly on this reference point.
+  '987621,KLSV,large_airport,Nellis Air Force Base,36.24470138549805,-115.0250015258789,1870,NA,US,US-WA,,no,,LSV,,,,,',
 ]);
 await cleanup();
 vi.mock('@/services/airport-data/airport-data-service.js', async (orig) => {
@@ -27,10 +36,11 @@ vi.mock('@/services/airport-data/airport-data-service.js', async (orig) => {
 });
 
 const { getAirportTool } = await import('@/mcp-server/tools/definitions/get-airport.tool.js');
+const { findNavaidsTool } = await import('@/mcp-server/tools/definitions/find-navaids.tool.js');
 const createMockContext = () => createBaseMockContext({ errors: getAirportTool.errors });
 
 /** Run the tool through its public contract (output parse + format + enrichment trailer). */
-async function call(code: string, include?: ('runways' | 'frequencies')[]) {
+async function call(code: string, include?: ('runways' | 'frequencies' | 'navaids')[]) {
   const result = await runToolContract(getAirportTool, { code, ...(include && { include }) });
   expect(result.isError).toBeFalsy();
   const text = result.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n');
@@ -85,7 +95,9 @@ describe('getAirportTool', () => {
       resolutionNote: expect.stringContaining('SBGL'),
       distanceFrom: {
         ident: 'AR-0572',
-        resolutionNote: expect.stringContaining('AYHH (PG, local_code), KHBI (US, local_code)'),
+        resolutionNote: expect.stringContaining(
+          'Honinabi Airport (AYHH, PG, local_code); Asheboro Regional Airport (KHBI, US, local_code)',
+        ),
       },
     });
     const text = JSON.stringify(result.content);
@@ -190,7 +202,7 @@ describe('getAirportTool', () => {
     const ctx = createMockContext();
     const result = await getAirportTool.handler(getAirportTool.input.parse({ code: 'HBE' }), ctx);
     expect(result.resolutionNote).toBe(
-      'Resolved via gps_code. "HBE" is also a code of 1 other airport: SAHBE (AR, gps_code and local_code). Among airports carrying it as gps_code, dataset row order selected this one. To fetch that airport, pass its ident.',
+      'Resolved via gps_code to Hebron Collision US Airport (USHBE, US). "HBE" is also a code of 1 other airport: Hebron Collision AR Airport (SAHBE, AR, gps_code and local_code). Among airports carrying it as gps_code, dataset row order selected this one. To fetch that airport, pass its ident.',
     );
   });
 
@@ -207,7 +219,7 @@ describe('getAirportTool', () => {
   // #5: `include` selection is echoed via the `included` output field, and
   // format() distinguishes an omitted relation ("not requested") from a
   // genuinely empty one ("None recorded").
-  it('include default returns both relations and lists them in `included`', async () => {
+  it('include default returns runways and frequencies and lists them in `included`', async () => {
     const ctx = createMockContext();
     const result = await getAirportTool.handler(getAirportTool.input.parse({ code: 'KSEA' }), ctx);
     expect(result.included).toEqual(['runways', 'frequencies']);
@@ -216,8 +228,8 @@ describe('getAirportTool', () => {
     const text = (getAirportTool.format?.(result) ?? [])
       .flatMap((content) => (content.type === 'text' ? [content.text] : []))
       .join('\n');
-    expect(text).toContain('**Included:** runways, frequencies');
-    expect(text).not.toContain('Not requested');
+    expect(text).toContain('**Included:** runways, frequencies\n');
+    expect(text.match(/_Not requested/g)?.length).toBe(1); // navaids, which the default leaves out
     expect(text).not.toContain('None recorded');
   });
 
@@ -239,7 +251,7 @@ describe('getAirportTool', () => {
     expect(text).toContain('16L'); // runways still rendered
   });
 
-  it('include [] omits both relations (neither shown as "None recorded")', async () => {
+  it('include [] omits every relation (none shown as "None recorded")', async () => {
     const ctx = createMockContext();
     const result = await getAirportTool.handler(
       getAirportTool.input.parse({ code: 'KSEA', include: [] }),
@@ -248,12 +260,13 @@ describe('getAirportTool', () => {
     expect(result.included).toEqual([]);
     expect(result.runways).toEqual([]);
     expect(result.frequencies).toEqual([]);
+    expect(result.navaids).toEqual([]);
     const text = (getAirportTool.format?.(result) ?? [])
       .flatMap((content) => (content.type === 'text' ? [content.text] : []))
       .join('\n');
     expect(text).toContain('**Included:** none');
     expect(text).not.toContain('None recorded');
-    expect(text.match(/_Not requested/g)?.length).toBe(2);
+    expect(text.match(/_Not requested/g)?.length).toBe(3);
   });
 
   it('a requested relation with no records still reads "None recorded" (00AA has no frequencies)', async () => {
@@ -269,6 +282,96 @@ describe('getAirportTool', () => {
       .join('\n');
     expect(text).toMatch(/### Frequencies \(0\)\n_None recorded\._/);
     expect(text).toMatch(/### Runways\n_Not requested/); // runways not requested here
+  });
+
+  it('airport mode of ourairports_find_navaids measures a coincident navaid as 0 km at 0°', async () => {
+    const result = await runToolContract(findNavaidsTool, { airport_code: 'KLSV' });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 1,
+      navaids: [{ ident: 'LSV', distanceKm: 0, bearingDeg: 0 }],
+    });
+    expect(JSON.stringify(result.content)).toContain('**Distance:** 0 km at 0°');
+  });
+
+  it.each([
+    ['KSEA', [['SEA', 1.52, 181.7]]],
+    [
+      ' jfk ',
+      [
+        ['JFK', 0.76, 174.3],
+        ['CRI', 10.21, 252.7],
+      ],
+    ],
+    ['KLSV', [['LSV', 0, 0]]],
+  ] as const)(
+    'returns the associated navaids of %s as ourairports_find_navaids does',
+    async (code, expected) => {
+      const { text, structured } = await call(code, ['navaids']);
+      expect(structured.included).toEqual(['navaids']);
+      expect(structured.navaids.map((n) => [n.ident, n.distanceKm, n.bearingDeg])).toEqual(
+        expected,
+      );
+      const search = await runToolContract(findNavaidsTool, { airport_code: code });
+      expect(search.structuredContent).toMatchObject({ navaids: structured.navaids });
+      expect(text).toContain(`### Navaids (${expected.length})\n`);
+      const rows = search.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n');
+      for (const block of rows.split('\n\n').filter((part) => part.includes('(id ')))
+        expect(text).toContain(block);
+      expect(text).toMatch(/### Runways\n_Not requested.*\n\n### Frequencies\n_Not requested/);
+    },
+  );
+
+  it('renders every navaid field in airport detail (KSEA)', async () => {
+    const { text } = await call('KSEA', ['navaids']);
+    expect(text).toContain(
+      [
+        '### Navaids (1)',
+        '',
+        '**SEA — SEATTLE** [VORTAC] (id 87123)',
+        '**Frequency:** 116800 kHz (paired VHF 116.8 MHz)',
+        '**Usage:** BOTH | **Power:** HIGH | **Magnetic variation:** 16.123° actual, 18.5° slaved',
+        '**Position:** 47.435372, -122.309608 · elevation 425 ft',
+        '**Distance:** 1.52 km at 181.7°',
+        '**DME channel:** 115X · paired VHF 116800 kHz | **Serves:** KSEA | **Country:** US',
+        '**DME position:** 47.435372, -122.309608 · elevation 425 ft',
+      ].join('\n'),
+    );
+  });
+
+  it('lists every requested relation once, in a fixed order, and names navaids in the default text', async () => {
+    const all = await call('KSEA', ['navaids', 'runways', 'navaids', 'frequencies']);
+    expect(all.structured.included).toEqual(['runways', 'frequencies', 'navaids']);
+    expect(all.structured.navaids).toHaveLength(1);
+    expect(all.text).toContain('**Included:** runways, frequencies, navaids');
+    expect(all.text).not.toContain('Not requested');
+
+    const standard = await call('KSEA');
+    expect(standard.structured.navaids).toEqual([]);
+    expect(standard.text).toContain(
+      '### Navaids\n_Not requested — add "navaids" to `include` to fetch._',
+    );
+    const { navaids: _omitted, included: _echo, ...rest } = all.structured;
+    expect(standard.structured).toMatchObject(rest);
+  });
+
+  it('reports an airport without associated navaids as "None recorded" (00AA)', async () => {
+    const { text, structured } = await call('00AA', ['navaids']);
+    expect(structured.included).toEqual(['navaids']);
+    expect(structured.navaids).toEqual([]);
+    expect(text).toMatch(/### Navaids \(0\)\n_None recorded\._/);
+  });
+
+  it('measures navaids from the returned airport, not from distance_from', async () => {
+    const result = await runToolContract(getAirportTool, {
+      code: 'KSEA',
+      distance_from: 'JFK',
+      include: ['navaids'],
+    });
+    expect(result.structuredContent).toMatchObject({
+      distanceFrom: { ident: 'KJFK', distanceKm: 3886.64 },
+      navaids: [{ ident: 'SEA', distanceKm: 1.52, bearingDeg: 181.7 }],
+    });
+    expect(JSON.stringify(result.content)).toContain('**Distance:** 1.52 km at 181.7°');
   });
 
   it('throws unknown_code for an unknown code', () => {
@@ -358,6 +461,33 @@ describe('getAirportTool content rendering', () => {
       wikipediaLink: null,
     });
     expect(text).toContain('**Keywords:** —\n**Wikipedia:** —\n**Website:** —');
+  });
+
+  it('returns when the record was last edited and its OurAirports page', async () => {
+    const { text, structured } = await call('SEA', []);
+    expect(structured.airport).toMatchObject({
+      ident: 'KSEA',
+      lastUpdated: '2024-04-03T14:19:11+00:00',
+      sourceUrl: 'https://ourairports.com/airports/KSEA/',
+    });
+    expect(text).toContain(
+      '**Airport record last edited:** 2024-04-03T14:19:11+00:00\n**OurAirports page:** [https://ourairports.com/airports/KSEA/](<https://ourairports.com/airports/KSEA/>)\n',
+    );
+  });
+
+  it('keeps the page and returns null when the edit date is unknown', async () => {
+    const { text, structured } = await call('ar-0572', []);
+    expect(structured.airport).toMatchObject({
+      lastUpdated: null,
+      sourceUrl: 'https://ourairports.com/airports/AR-0572/',
+    });
+    expect(text).toContain('**Airport record last edited:** —\n**OurAirports page:** [https://');
+  });
+
+  it('says that runway and frequency edits may not change the edit date', () => {
+    const { lastUpdated } = getAirportTool.output.shape.airport.shape;
+    expect(lastUpdated.description).toMatch(/airport record/);
+    expect(lastUpdated.description).toMatch(/runway and frequency edits may not change it/);
   });
 
   it('renders plain upstream values byte-identically (00AA summary lines)', async () => {
@@ -494,21 +624,55 @@ describe('getAirportTool resolution note for shared codes', () => {
     expect(structured.airport.ident).toBe('GIG');
     expect(structured.resolvedVia).toBe('ident');
     expect(structured.resolutionNote).toBe(
-      'Resolved via ident. "GIG" is also a code of 1 other airport: SBGL (BR, iata_code). ident outranks iata_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
+      'Resolved via ident to Black Diamond/Flying R Ranch Airport (GIG, CA). "GIG" is also a code of 1 other airport: Rio Galeão – Tom Jobim International Airport (SBGL, BR, iata_code). ident outranks iata_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
     );
   });
 
   it('names the ICAO owner an ident shadows (LGTL → closed LGTL; GR-0109 holds ICAO LGTL)', async () => {
-    const { structured } = await call('LGTL');
-    expect(structured.resolutionNote).toContain('1 other airport: GR-0109 (GR, icao_code)');
-    expect(structured.resolutionNote).toContain('ident outranks icao_code');
+    const { text, structured } = await call('LGTL');
+    expect(structured.resolutionNote).toBe(
+      'Resolved via ident to Kasteli International Airport(Under Construction) (LGTL, GR), which is closed. "LGTL" is also a code of 1 other airport: (*)Kasteli Hellenic Air Force Base (GR-0109, GR, icao_code). ident outranks icao_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
+    );
+    expect(text).toContain(
+      '1 other airport: (\\*)Kasteli Hellenic Air Force Base (GR-0109, GR, icao_code).',
+    );
+  });
+
+  it.each([
+    [
+      'SHUT',
+      'Resolved via ident to Old Field, North (SHUT, US), which is closed. "SHUT" is also a code of 2 other airports: Older Field (SHUT-2, no country, closed, gps_code); New Field (SHUT-3, US, local_code). ident outranks gps_code and local_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch one of them, pass its ident.',
+    ],
+    [
+      'GONE',
+      'Resolved via ident to Lost Field (GONE, US), which is closed. "GONE" is also a code of 1 other airport: Lost Field Annex (GONE-2, US, closed, gps_code). ident outranks gps_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
+    ],
+    [
+      'TICK',
+      'Resolved via ident to Fazenda Pingo d`Água Airport (TICK, BR). "TICK" is also a code of 1 other airport: Tick *Annex* (TICK-2, BR, closed, gps_code). ident outranks gps_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
+    ],
+  ])('says which holders of %s are closed, on both codes', async (code, note) => {
+    const result = await runToolContract(getAirportTool, { code, distance_from: ` ${code} ` });
+    expect(result.structuredContent).toMatchObject({
+      resolutionNote: note,
+      distanceFrom: { resolutionNote: note },
+    });
+    const text = result.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n');
+    const escaped = note.replace(/[`*]/g, '\\$&');
+    expect(text).toContain(`**Resolution:** ${escaped}\n`);
+    expect(text).toContain(`**Origin resolution:** ${escaped}\n`);
+  });
+
+  it('keeps the plain note for a closed airport that shares its code with none', async () => {
+    const { structured } = await call('CLOSEDX');
+    expect(structured.resolutionNote).toBe('Resolved via ident.');
   });
 
   it('says IATA outranks a local code and names the local holder (AKA)', async () => {
     const { structured } = await call('AKA');
     expect(structured.airport.ident).toBe('ZLAK');
     expect(structured.resolutionNote).toBe(
-      'Resolved via iata_code. "AKA" is also a code of 1 other airport: ABP (PG, local_code). iata_code outranks local_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
+      'Resolved via iata_code to Ankang Fuqiang Airport (ZLAK, CN). "AKA" is also a code of 1 other airport: Atkamba Airport (ABP, PG, local_code). iata_code outranks local_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
     );
   });
 
@@ -516,20 +680,20 @@ describe('getAirportTool resolution note for shared codes', () => {
     const { structured } = await call('HBI');
     expect(structured.airport.ident).toBe('AR-0572');
     expect(structured.resolutionNote).toBe(
-      'Resolved via local_code. "HBI" is also a code of 2 other airports: AYHH (PG, local_code), KHBI (US, local_code). Among airports carrying it as local_code, dataset row order selected this one. To fetch one of them, pass its ident.',
+      'Resolved via local_code to Centro Cívico Bicentenario Heliport (AR-0572, AR). "HBI" is also a code of 2 other airports: Honinabi Airport (AYHH, PG, local_code); Asheboro Regional Airport (KHBI, US, local_code). Among airports carrying it as local_code, dataset row order selected this one. To fetch one of them, pass its ident.',
     );
   });
 
   it('lists every space another airport carries the code in (1A8 → 0L5 gps and local)', async () => {
     const { structured } = await call('1A8');
     expect(structured.resolutionNote).toContain(
-      '1 other airport: 0L5 (US, gps_code and local_code). ident outranks gps_code and local_code',
+      '1 other airport: Goldfield Airport (0L5, US, gps_code and local_code). ident outranks gps_code and local_code',
     );
   });
 
   it.each([
-    ['5MO', '15MO (US, local_code)'],
-    ['ERT', 'AR-0143 (AR, local_code)'],
+    ['5MO', 'Applegate Airport (15MO, US, local_code)'],
+    ['ERT', 'Estancia Don Roberto Airport (AR-0143, AR, local_code)'],
   ])('names the national-code holder a unique ident shadows (%s)', async (code, holder) => {
     const { structured } = await call(code);
     expect(structured.airport.ident).toBe(code);
@@ -541,8 +705,9 @@ describe('getAirportTool resolution note for shared codes', () => {
     async (code) => {
       const { structured } = await call(code);
       const listed = structured.resolutionNote.split(': ').slice(1).join(': ');
-      expect(listed).not.toMatch(new RegExp(`\\b${structured.airport.ident} \\(`));
-      expect(listed).not.toMatch(new RegExp(`\\b${code} \\(`));
+      expect(listed).toMatch(/\([A-Z0-9-]+, /);
+      expect(listed).not.toContain(`(${structured.airport.ident}, `);
+      expect(listed).not.toContain(`(${code}, `);
       expect(structured.resolutionNote).not.toMatch(/first match/);
     },
   );

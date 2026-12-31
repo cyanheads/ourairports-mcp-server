@@ -66,6 +66,11 @@ export interface Airport {
   isoCountry?: string;
   isoRegion?: string;
   keywords?: string;
+  /**
+   * When this version of the airport row was last edited, as recorded. Absent when
+   * unknown. An edit to the airport's runways or frequencies may leave it unchanged.
+   */
+  lastUpdated?: string;
   latitudeDeg: number;
   localCode?: string;
   longitudeDeg: number;
@@ -136,13 +141,15 @@ export interface Navaid {
   usageType?: string;
 }
 
-/** A parsed airport-frequency row. `frequencyMhz` is in MHz (e.g. 122.9). */
+/** A parsed airport-frequency row. `frequencyMhz` is as recorded, in MHz (e.g. 122.9). */
 export interface Frequency {
   airportIdent: string;
   airportRef: number;
   description?: string;
   frequencyMhz?: number;
   id: number;
+  /** Probable channel when the recorded value is at the wrong scale. See likely-frequency.ts. */
+  likelyMhz?: number;
   type: string;
 }
 
@@ -160,6 +167,7 @@ export interface Region {
   code: string;
   continent?: string;
   isoCountry?: string;
+  keywords?: string;
   localCode?: string;
   name: string;
   wikipediaLink?: string;
@@ -207,14 +215,25 @@ export interface NearbyAirportsResult {
   totalMatched: number;
 }
 
-/** Filter by the aid's country independently of the associated airport's region. */
-export interface NavaidGeography {
+/**
+ * What narrows any navaid query, applied before counting and paging. The aid's
+ * country and the associated airport's region are independent.
+ */
+export interface NavaidFilter {
+  /** Maximum distance from an airport reference point, for that airport's associated aids. */
+  area?: { latitudeDeg: number; longitudeDeg: number; radiusKm: number };
+  /** Uppercase ISO 3166-1 alpha-2 code. */
   country?: string;
+  /** Matches either recorded frequency: an NDB-DME is tuned on one and pairs on the other. */
+  frequencyKhz?: number;
   region?: Region;
+  type?: TypeSelection;
 }
 
 /** A filtered navaid page, with omissions scoped to the requested or region's country. */
 export interface NavaidPage<T = Navaid> {
+  /** Type words left out of a name or ident that matched nothing as typed, as the caller wrote them. */
+  ignoredWords?: readonly string[];
   missingCountryCount?: number;
   missingRegionCount?: number;
   navaids: T[];
@@ -232,6 +251,8 @@ export type TypeSelection = string | readonly string[];
  * An elevation bound requires a recorded field elevation, including zero.
  */
 export interface AirportFacets {
+  /** The airport's own recorded continent, which can differ from its country's. */
+  continent?: Continent;
   /** Matching roles by airport id when an airport radio filter is active. */
   frequencyMatches?: ReadonlyMap<number, readonly Frequency[]>;
   includeClosed: boolean;

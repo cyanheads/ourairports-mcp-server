@@ -1,7 +1,7 @@
 /**
  * @fileoverview The airport-data service — the server's source of truth.
  *
- * Loads the six bundled OurAirports CSVs once at `setup()`, parses them by
+ * Loads the bundled OurAirports CSVs once at `setup()`, parses them by
  * header name (not column position), and builds in-memory indices: id→airport
  * maps, a priority-ordered unified code index, airport-ref join maps for
  * runways/frequencies, an ident-keyed navaid map, a flat coordinate array for
@@ -18,14 +18,21 @@ import { join } from 'node:path';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
-import { matchesType, passesAirportFacets } from './airport-facets.js';
+import {
+  matchesType,
+  type PlaceFilters,
+  passesAirportFacets,
+  placeOverlap,
+} from './airport-facets.js';
 import { AirportSearch } from './airport-search.js';
-import { tokenizeSearchText } from './airport-search-text.js';
+import { keywordEntries, tokenizeSearchText } from './airport-search-text.js';
 import { bool, compact, forEachRow, int, num, positiveInt, reqInt, reqStr, str } from './csv.js';
 import { resolveBundledDataDir } from './data-dir.js';
 import { bearingDeg, haversineKm, nearest } from './geo.js';
+import { likelyMhz } from './likely-frequency.js';
+import { splitTypeWords } from './navaid-type-words.js';
 import { RankedPage } from './ranked-page.js';
-import { classifySurface } from './runway-surface.js';
+import { classifySurface, foldSurface } from './runway-surface.js';
 import { readSnapshot, type Snapshot } from './snapshot.js';
 import type {
   Airport,
@@ -36,7 +43,7 @@ import type {
   CountrySummary,
   Frequency,
   Navaid,
-  NavaidGeography,
+  NavaidFilter,
   NavaidPage,
   NavaidWithDistance,
   NearbyAirportsResult,
@@ -49,7 +56,6 @@ import type {
   RunwaySearchResult,
   SearchFilters,
   SearchResult,
-  TypeSelection,
 } from './types.js';
 
 const CSV_FILES = {
@@ -85,6 +91,8 @@ const CSV_FILES = {
   },
   countries: { file: 'countries.csv', requiredColumns: ['code', 'name'] },
   regions: { file: 'regions.csv', requiredColumns: ['code', 'name', 'iso_country'] },
+  /** Optional: only `build:data` writes it, so a hand-made data directory may lack it. */
+  edits: { file: 'airport-edits.csv', requiredColumns: ['id', 'last_updated'] },
 } as const;
 
 /** Append a value to a map of arrays, creating the array on first insertion. */
@@ -92,6 +100,18 @@ function pushToMap<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);
+}
+
+/** When each airport record was last edited, by airport id. */
+function editDates(csv: string): ReadonlyMap<number, string> {
+  const edits = new Map<number, string>();
+  forEachRow({ text: csv, ...CSV_FILES.edits }, (r) => {
+    edits.set(
+      reqInt(r.get('id'), 'airport-edits.id'),
+      reqStr(r.get('last_updated'), 'airport-edits.last_updated'),
+    );
+  });
+  return edits;
 }
 
 /** Code spaces in descending resolution priority — drives codeIndex insertion order. */
@@ -103,9 +123,14 @@ const CODE_PRIORITY: readonly { via: ResolvedVia; key: keyof Airport }[] = [
   { via: 'local_code', key: 'localCode' },
 ] as const;
 
+/** How the source labels a code inside keywords: `Formerly KFCA`, `IATA: YIC`, `ICAO ZYYL`. */
+const KEYWORD_CODE_LABEL = /^(?:FORMERLY|IATA|ICAO)[\s:]+/;
+/** 3–8 letters, digits or hyphens in any script. From 5 up a digit or hyphen separates codes from names. */
+const KEYWORD_CODE = /^(?:[\p{L}\p{N}-]{3,4}|(?=\p{L}*[\p{N}-])[\p{L}\p{N}-]{5,8})$/u;
+
 /**
- * Force a full GC so the transient parse garbage (raw file strings, per-field
- * slices) is returned to the OS at the end of `load()` rather than reclaimed
+ * Force a full GC so the transient parse garbage (raw file strings, unread
+ * cells) is returned to the OS at the end of `load()` rather than reclaimed
  * lazily ~a minute later. Bun-only: `Bun.gc` is absent under Node and other
  * runtimes, where this is a no-op — the streaming parser is the portable win.
  */
@@ -125,6 +150,12 @@ export class AirportDataService {
    * codes get an entry (~3.9k of ~111k keys).
    */
   private readonly sharedCodeHolders = new Map<string, CodeHolder[]>();
+  /**
+   * Code-like keywords that no code field carries → the airports listing them.
+   * Most are retired codes (TXL), but keywords also hold city codes and plain
+   * words, so a match names candidates and never resolves.
+   */
+  private readonly keywordCodeIndex = new Map<string, Airport[]>();
   private readonly runwaysByAirportRef = new Map<number, Runway[]>();
   private readonly frequenciesByAirportRef = new Map<number, Frequency[]>();
   private readonly navaidsByAirportIdent = new Map<string, Navaid[]>();
@@ -153,7 +184,7 @@ export class AirportDataService {
   constructor(private readonly dataDir: string) {}
 
   /**
-   * Read the snapshot record, then parse all six CSVs and build every index.
+   * Read the snapshot record, then parse every CSV and build every index.
    * Idempotent. Throws naming `snapshot.json` when it is present but malformed.
    */
   async load(): Promise<void> {
@@ -164,15 +195,22 @@ export class AirportDataService {
 
     // Read → parse → drop one file at a time: each raw string is a temporary
     // that dies before the next read, and the awaits are GC yield points — so
-    // the resident high-water mark is one file's parse, not all six raw strings
+    // the resident high-water mark is one file's parse, not every raw string
     // plus every file's transient parse garbage held live at once.
     const read = (file: string) => readFile(join(this.dataDir, file), 'utf-8');
     this.loadCountries(await read(CSV_FILES.countries.file));
     this.loadRegions(await read(CSV_FILES.regions.file));
-    this.loadAirports(await read(CSV_FILES.airports.file));
+    this.loadAirports(
+      await read(CSV_FILES.airports.file),
+      await read(CSV_FILES.edits.file).then(editDates, (err: NodeJS.ErrnoException): undefined => {
+        if (err.code === 'ENOENT') return;
+        throw err;
+      }),
+    );
     this.loadRunways(await read(CSV_FILES.runways.file));
     this.loadFrequencies(await read(CSV_FILES.frequencies.file));
     this.loadNavaids(await read(CSV_FILES.navaids.file));
+    this.readLikelyFrequencies();
 
     // Return the transient parse pages to the OS now, not ~a minute later.
     releaseTransientParseMemory();
@@ -230,6 +268,7 @@ export class AirportDataService {
           continent: str(r.get('continent')),
           isoCountry: str(r.get('iso_country')),
           wikipediaLink: str(r.get('wikipedia_link')),
+          keywords: str(r.get('keywords')),
         }),
       };
       this.regionsByCode.set(code.toUpperCase(), region);
@@ -237,7 +276,7 @@ export class AirportDataService {
     });
   }
 
-  private loadAirports(csv: string): void {
+  private loadAirports(csv: string, edits: ReadonlyMap<number, string> | undefined): void {
     const lats: number[] = [];
     const lons: number[] = [];
 
@@ -248,8 +287,9 @@ export class AirportDataService {
       // rather than poison the coordinate array with NaN.
       if (lat === undefined || lon === undefined) return;
 
+      const id = reqInt(r.get('id'), 'airports.id');
       const airport: Airport = {
-        id: reqInt(r.get('id'), 'airports.id'),
+        id,
         ident: reqStr(r.get('ident'), 'airports.ident'),
         type: reqStr(r.get('type'), 'airports.type'),
         name: reqStr(r.get('name'), 'airports.name'),
@@ -269,6 +309,7 @@ export class AirportDataService {
           homeLink: str(r.get('home_link')),
           wikipediaLink: str(r.get('wikipedia_link')),
           keywords: str(r.get('keywords')),
+          lastUpdated: edits?.get(id),
         }),
       };
 
@@ -299,6 +340,7 @@ export class AirportDataService {
     // passes — so a unique ident is never shadowed by an earlier row's national
     // code (#2).
     this.buildCodeIndex();
+    this.buildKeywordCodeIndex();
 
     // Pack coordinates into a single Float64Array, parallel to airportCoordIds.
     const coords = new Float64Array(lats.length * 2);
@@ -349,6 +391,18 @@ export class AirportDataService {
     const existing = holders.find((h) => h.airport.id === airport.id);
     if (existing) existing.spaces.push(via);
     else holders.push({ airport, spaces: [via] });
+  }
+
+  /** Runs after `buildCodeIndex`, which decides what already resolves. */
+  private buildKeywordCodeIndex(): void {
+    for (const airport of this.airportsById.values()) {
+      for (const entry of keywordEntries(airport.keywords)) {
+        const code = entry.toUpperCase().replace(KEYWORD_CODE_LABEL, '');
+        if (!KEYWORD_CODE.test(code) || this.codeIndex.has(code)) continue;
+        if (this.keywordCodeIndex.get(code)?.at(-1) !== airport)
+          pushToMap(this.keywordCodeIndex, code, airport);
+      }
+    }
   }
 
   private loadRunways(csv: string): void {
@@ -402,6 +456,34 @@ export class AirportDataService {
       };
       pushToMap(this.frequenciesByAirportRef, airportRef, freq);
     });
+  }
+
+  /** Runs after the navaids load, because some readings depend on the NDBs near the airport. */
+  private readLikelyFrequencies(): void {
+    const ndbsByKhz = new Map<number, Navaid[]>();
+    for (const navaid of this.navaidList) {
+      if (navaid.frequencyKhz !== undefined && matchesType(navaid.type, ['NDB', 'NDB-DME']))
+        pushToMap(ndbsByKhz, navaid.frequencyKhz, navaid);
+    }
+    for (const [airportId, rows] of this.frequenciesByAirportRef) {
+      const airport = this.airportsById.get(airportId);
+      if (!airport) continue;
+      const nearestNdbKm = (khz: number) =>
+        Math.min(
+          ...(ndbsByKhz.get(khz) ?? []).map((ndb) =>
+            haversineKm(
+              airport.latitudeDeg,
+              airport.longitudeDeg,
+              ndb.latitudeDeg,
+              ndb.longitudeDeg,
+            ),
+          ),
+        );
+      for (const row of rows) {
+        const likely = likelyMhz(row, nearestNdbKm);
+        if (likely !== undefined) row.likelyMhz = likely;
+      }
+    }
   }
 
   private loadNavaids(csv: string): void {
@@ -502,6 +584,14 @@ export class AirportDataService {
     };
   }
 
+  /**
+   * Airports that list `code` in their keywords, in dataset order. Empty when
+   * none does or when the code already resolves through `resolveByCode`.
+   */
+  keywordHolders(code: string): readonly Airport[] {
+    return this.keywordCodeIndex.get(code.trim().toUpperCase()) ?? [];
+  }
+
   /** Runways for an airport (by its integer id), or `[]` when it has none. */
   runwaysForAirport(id: number): Runway[] {
     return this.runwaysByAirportRef.get(id) ?? [];
@@ -512,14 +602,23 @@ export class AirportDataService {
     return this.frequenciesByAirportRef.get(id) ?? [];
   }
 
-  /** Group matching roles before airport selection so multiple roles never duplicate an airport. */
+  /**
+   * Records on any of the channels, by the recorded value or by `likelyMhz` within 0.5 kHz,
+   * since some HF channels are half-kHz. Matching roles are grouped before airport selection
+   * so multiple roles never duplicate an airport.
+   */
   matchingFrequencies(channelsMhz: readonly number[]): ReadonlyMap<number, readonly Frequency[]> {
     const matches = new Map<number, Frequency[]>();
     for (const [id, rows] of this.frequenciesByAirportRef) {
       for (const row of rows) {
-        if (row.frequencyMhz !== undefined && channelsMhz.includes(row.frequencyMhz)) {
-          pushToMap(matches, id, row);
-        }
+        const matched = channelsMhz.some(
+          (mhz) =>
+            row.frequencyMhz === mhz ||
+            // Counted in whole 10 Hz, so 5.4475 and 5.448 are exactly 50 apart.
+            (row.likelyMhz !== undefined &&
+              Math.abs(Math.round((row.likelyMhz - mhz) * 100_000)) <= 50),
+        );
+        if (matched) pushToMap(matches, id, row);
       }
     }
     return matches;
@@ -564,7 +663,9 @@ export class AirportDataService {
     const country = filters.country?.toUpperCase();
     const region = filters.region?.toUpperCase();
     const surfaces = typeof filters.surface === 'string' ? [filters.surface] : filters.surface;
-    const fragments = surfaces?.map((fragment) => fragment.trim().toLowerCase());
+    const fragments = surfaces?.map(foldSurface).filter(Boolean);
+    /** Whether each recorded surface qualifies. Runways share a few hundred of them. */
+    const surfaceFits = new Map<string, boolean>();
     const classes = filters.surfaceClass && new Set(filters.surfaceClass);
     const { spatial } = filters;
     const airportFacets: AirportFacets = {
@@ -627,9 +728,15 @@ export class AirportDataService {
             continue;
         }
         if (fragments) {
-          const surface = runway.surface?.trim().toLowerCase();
-          if (surface === undefined || !fragments.some((fragment) => surface.includes(fragment)))
-            continue;
+          const { surface } = runway;
+          if (surface === undefined) continue;
+          let fits = surfaceFits.get(surface);
+          if (fits === undefined) {
+            const folded = foldSurface(surface);
+            fits = fragments.some((fragment) => folded.includes(fragment));
+            surfaceFits.set(surface, fits);
+          }
+          if (!fits) continue;
         }
         const order = totalMatched++;
         if (page) page.offer({ airport, runway, distanceKm, order });
@@ -659,6 +766,17 @@ export class AirportDataService {
       };
     }
     return { matches, totalMatched, airportCount };
+  }
+
+  /** How the place filters of an empty search meet. A runway search counts only airports with runways. */
+  placeOverlap(places: PlaceFilters, rows: 'airports' | 'runways') {
+    const airports = this.airportsById.values();
+    return placeOverlap(
+      rows === 'airports'
+        ? airports
+        : airports.filter((airport) => this.runwaysByAirportRef.has(airport.id)),
+      places,
+    );
   }
 
   /**
@@ -695,32 +813,28 @@ export class AirportDataService {
     };
   }
 
-  /**
-   * Navaids within `radiusKm` of a coordinate, nearest-first, optionally
-   * filtered by type and geography before counting and paging.
-   */
+  /** Navaids within `radiusKm` of a coordinate, nearest-first. */
   nearbyNavaids(
     lat: number,
     lon: number,
     radiusKm: number,
     limit: number,
-    type: TypeSelection | undefined,
+    filter: Omit<NavaidFilter, 'area'>,
     offset = 0,
-    geography?: NavaidGeography,
   ): NavaidPage<NavaidWithDistance> {
-    const filter = navaidGeography(geography);
+    const geography = navaidGeography(filter);
     const { hits, total } = nearest(
       this.navaidCoords,
       lat,
       lon,
       radiusKm,
       limit,
-      (i) => !type || matchesType((this.navaidList[i] as Navaid).type, type),
+      (i) => passesNavaidFacets(this.navaidList[i] as Navaid, filter),
       offset,
-      filter && ((i) => filter.accept(this.navaidList[i] as Navaid)),
+      geography && ((i) => geography.accept(this.navaidList[i] as Navaid)),
     );
     return {
-      ...filter?.omissions,
+      ...geography?.omissions,
       navaids: hits.map((h) => {
         const navaid = this.navaidList[h.index] as Navaid;
         return {
@@ -733,75 +847,49 @@ export class AirportDataService {
     };
   }
 
-  /**
-   * Navaids associated with an airport ident, optionally filtered by type and
-   * radius from the airport reference point, with the filtered total before paging.
-   */
+  /** Navaids associated with an airport ident in dataset order. Omit `limit` for all of them. */
   navaidsForAirport(
     ident: string,
-    type: TypeSelection | undefined,
-    limit: number,
+    filter: NavaidFilter = {},
+    limit = Number.POSITIVE_INFINITY,
     offset = 0,
-    area?: { latitudeDeg: number; longitudeDeg: number; radiusKm: number },
-    geography?: NavaidGeography,
   ): NavaidPage {
     return navaidPage(
-      this.navaidsByAirportIdent.get(ident.toUpperCase()),
-      type,
+      this.navaidsByAirportIdent.get(ident.toUpperCase()) ?? [],
+      filter,
       limit,
       offset,
-      geography,
-      area,
     );
   }
 
-  /** Page through the exact ident's holders in dataset order, after filtering by type. */
-  navaidsByIdent(
-    ident: string,
-    type: TypeSelection | undefined,
-    limit: number,
-    offset = 0,
-    geography?: NavaidGeography,
-  ): NavaidPage {
-    return navaidPage(
-      this.navaidIdentIndex.get(ident.trim().toUpperCase()),
-      type,
-      limit,
-      offset,
-      geography,
-    );
+  /** Page through the exact ident's holders, in dataset order when it matches as typed. */
+  navaidsByIdent(ident: string, filter: NavaidFilter, limit: number, offset = 0): NavaidPage {
+    const match = (text: string) => [this.navaidIdentIndex.get(text.trim().toUpperCase()) ?? []];
+    return typedNavaidPage(ident, match, filter, limit, offset);
   }
 
-  /** Require every word prefix, preserving source order within each match tier. */
-  navaidsByName(
-    name: string,
-    type: TypeSelection | undefined,
-    limit: number,
-    offset = 0,
-    geography?: NavaidGeography,
-  ): NavaidPage {
-    const { split } = tokenizeSearchText(name, { keepStopwords: true });
-    if (!split.length) return { navaids: [], totalMatched: 0 };
-    const whole = split.join(' ');
-    const terms = [...new Set(split)];
-    const exact: Navaid[] = [];
-    const partial: Navaid[] = [];
-    for (const entry of this.navaidNames) {
-      if (entry.whole === whole) exact.push(entry.navaid);
-      else if (terms.every((term) => entry.words.some((word) => word.startsWith(term))))
-        partial.push(entry.navaid);
-    }
-    return navaidPage(exact.concat(partial), type, limit, offset, geography);
+  /** Require every word prefix, whole names first, preserving source order within each match tier. */
+  navaidsByName(name: string, filter: NavaidFilter, limit: number, offset = 0): NavaidPage {
+    const match = (text: string) => {
+      const { split } = tokenizeSearchText(text, { keepStopwords: true });
+      if (!split.length) return [];
+      const whole = split.join(' ');
+      const terms = [...new Set(split)];
+      const exact: Navaid[] = [];
+      const partial: Navaid[] = [];
+      for (const entry of this.navaidNames) {
+        if (entry.whole === whole) exact.push(entry.navaid);
+        else if (terms.every((term) => entry.words.some((word) => word.startsWith(term))))
+          partial.push(entry.navaid);
+      }
+      return [exact, partial];
+    };
+    return typedNavaidPage(name, match, filter, limit, offset);
   }
 
-  /** Page through the whole dataset in source order when geography is the only anchor. */
-  navaidsByGeography(
-    geography: NavaidGeography,
-    type: TypeSelection | undefined,
-    limit: number,
-    offset = 0,
-  ): NavaidPage {
-    return navaidPage(this.navaidList, type, limit, offset, geography);
+  /** Page through the whole dataset in source order when the filter is the only anchor. */
+  filterNavaids(filter: NavaidFilter, limit: number, offset = 0): NavaidPage {
+    return navaidPage(this.navaidList, filter, limit, offset);
   }
 
   /**
@@ -849,10 +937,19 @@ export class AirportDataService {
   }
 }
 
+/** Checked before geography, whose omission counts cover only aids that pass here. */
+function passesNavaidFacets(navaid: Navaid, { type, frequencyKhz }: NavaidFilter): boolean {
+  if (type && !matchesType(navaid.type, type)) return false;
+  return (
+    frequencyKhz === undefined ||
+    navaid.frequencyKhz === frequencyKhz ||
+    navaid.dmeFrequencyKhz === frequencyKhz
+  );
+}
+
 /** Count only in-scope records of unknown region, never known non-matches. */
-function navaidGeography(geography?: NavaidGeography) {
-  if (!geography) return;
-  const { country, region } = geography;
+function navaidGeography({ country, region }: NavaidFilter) {
+  if (!country && !region) return;
   const omissionCountry = country ?? region?.isoCountry?.toUpperCase();
   const omissions = { missingRegionCount: 0, missingCountryCount: 0 };
   return {
@@ -872,33 +969,49 @@ function navaidGeography(geography?: NavaidGeography) {
   };
 }
 
+/** Filter in the given order, counting every match and keeping one page. */
 function navaidPage(
-  all: Navaid[] | undefined,
-  type: TypeSelection | undefined,
+  all: readonly Navaid[],
+  filter: NavaidFilter,
   limit: number,
   offset: number,
-  geography?: NavaidGeography,
-  area?: { latitudeDeg: number; longitudeDeg: number; radiusKm: number },
 ): NavaidPage {
-  if (!all) return { navaids: [], totalMatched: 0 };
-  if (!type && !area && !geography)
-    return { navaids: all.slice(offset, offset + limit), totalMatched: all.length };
-  const filter = navaidGeography(geography);
+  const { area } = filter;
+  const geography = navaidGeography(filter);
   const navaids: Navaid[] = [];
   let totalMatched = 0;
   for (const navaid of all) {
-    if (type && !matchesType(navaid.type, type)) continue;
+    if (!passesNavaidFacets(navaid, filter)) continue;
     if (
       area &&
       haversineKm(area.latitudeDeg, area.longitudeDeg, navaid.latitudeDeg, navaid.longitudeDeg) >
         area.radiusKm
     )
       continue;
-    if (filter && !filter.accept(navaid)) continue;
+    if (geography && !geography.accept(navaid)) continue;
     const order = totalMatched++;
     if (order >= offset && navaids.length < limit) navaids.push(navaid);
   }
-  return { navaids, totalMatched, ...filter?.omissions };
+  return { navaids, totalMatched, ...geography?.omissions };
+}
+
+/**
+ * Page through the tiers `match` finds for a name or ident as typed. When it finds
+ * none, match again without the type words and put the types they name first in each tier.
+ */
+function typedNavaidPage(
+  text: string,
+  match: (text: string) => readonly (readonly Navaid[])[],
+  filter: NavaidFilter,
+  limit: number,
+  offset: number,
+): NavaidPage {
+  const typed = match(text).flat();
+  const query = typed.length ? undefined : splitTypeWords(text);
+  if (!query) return navaidPage(typed, filter, limit, offset);
+  const named = ({ type }: Navaid) => Number(query.types.has(type));
+  const tiers = match(query.rest).map((tier) => tier.toSorted((a, b) => named(b) - named(a)));
+  return { ...navaidPage(tiers.flat(), filter, limit, offset), ignoredWords: query.ignored };
 }
 
 // --- Init/accessor pattern ---

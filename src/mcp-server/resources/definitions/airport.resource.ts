@@ -20,6 +20,7 @@ import {
   toAirportDetail,
   toFrequency,
   toRunway,
+  unknownCode,
 } from '@/mcp-server/tools/definitions/_schemas.js';
 import { getAirportDataService } from '@/services/airport-data/airport-data-service.js';
 
@@ -61,7 +62,7 @@ export const airportResource = resource('airport://{code}', {
     resolutionNote: z
       .string()
       .describe(
-        "How the code resolved: the identifier space that matched and, when other airports carry the same code, why this one won (resolution priority or dataset row order) and each other airport's ident, country, and code space — read airport://{ident} with that ident to fetch it.",
+        "How the code resolved, starting with the identifier space that matched. When other airports carry the same code, it names the selected airport and says if it is closed, explains why it won (resolution priority or dataset row order), and gives each other airport's name, ident, country, code spaces and whether it is closed. Read airport://{ident} with that ident to fetch it.",
       ),
     runways: z
       .array(RunwaySchema)
@@ -75,11 +76,7 @@ export const airportResource = resource('airport://{code}', {
   handler(params, ctx) {
     const svc = getAirportDataService();
     const resolution = svc.resolveByCode(params.code);
-    if (!resolution) {
-      throw ctx.fail('unknown_code', `No airport found for code "${params.code}".`, {
-        code: params.code,
-      });
-    }
+    if (!resolution) throw ctx.fail('unknown_code', ...unknownCode(svc, 'code', params.code));
 
     const { airport, resolvedVia } = resolution;
     const country = svc.country(airport.isoCountry);

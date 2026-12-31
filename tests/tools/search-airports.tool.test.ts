@@ -159,6 +159,7 @@ describe('searchAirportsTool', () => {
       });
       expect(JSON.stringify(result.content)).toContain(filters);
       expect(JSON.stringify(result.content)).toContain('no searchable terms');
+      expect(JSON.stringify(result.content)).toContain('filter by continent/country/region/type');
     },
   );
 
@@ -332,6 +333,8 @@ describe('searchAirportsTool content rendering', () => {
     [' palu ', ['CN-0114', 'PALU']],
     // Name alternative: "st" also matches "saint" names, and the "St." name leads (#34).
     ['st louis', ['CA-0101', 'CA-0102', 'CA-0103']],
+    // The record says Air Force Base, neither airport nor international (#72).
+    ['Kasteli international airport', ['GR-0109']],
   ])('renders %s in ranked order on both surfaces', async (query, expected) => {
     const result = await runToolContract(searchAirportsTool, { query });
     expect(result.structuredContent).toMatchObject({
@@ -591,7 +594,7 @@ describe('searchAirportsTool closed type and scheduled service (#33, #35)', () =
     ],
     [
       { country: 'PN', scheduled_service: true },
-      'No airports matched with country=PN, scheduled_service=true. Relax facets, verify country/region codes with ourairports_list_countries, or set include_closed if you expect a closed field.',
+      'No airports matched with country=PN, scheduled_service=true. Drop country or verify country/region codes with ourairports_list_countries.',
     ],
     [
       { type: 'closed', country: 'SB' },
@@ -608,6 +611,34 @@ describe('searchAirportsTool closed type and scheduled service (#33, #35)', () =
     [
       { query: 'zzznotaplace', region: 'US-WA' },
       'No airports matched "zzznotaplace" with region=US-WA. Broaden the query, relax facets, or verify country/region codes with ourairports_list_countries. If you have an airport code, try ourairports_get_airport.',
+    ],
+    [
+      { query: 'zzznotaplace', country: 'US', region: 'US-WA' },
+      'No airports matched "zzznotaplace" with country=US, region=US-WA. Broaden the query, relax facets, or verify country/region codes with ourairports_list_countries. If you have an airport code, try ourairports_get_airport.',
+    ],
+    [
+      { continent: 'OC', type: 'balloonport' },
+      'No airports matched with continent=OC, type=balloonport. Relax facets.',
+    ],
+    [
+      { country: 'us', region: ' ca-qc ' },
+      'No airports matched with country=us, region=ca-qc. Drop country or region or verify country/region codes with ourairports_list_countries.',
+    ],
+    [
+      { query: 'seattle', continent: 'EU', region: 'US-WA', type: 'large_airport' },
+      'No airports matched "seattle" with continent=EU, region=US-WA, type=large_airport. Drop continent or region or verify country/region codes with ourairports_list_countries. If you have an airport code, try ourairports_get_airport.',
+    ],
+    [
+      { continent: 'EU', country: 'US', region: 'CA-QC', include_closed: true },
+      'No airports matched with continent=EU, country=US, region=CA-QC. Drop more than one of continent, country, or region or verify country/region codes with ourairports_list_countries.',
+    ],
+    [
+      { continent: 'OC', country: 'US', region: 'US-WA' },
+      'No airports matched with continent=OC, country=US, region=US-WA. Drop continent or verify country/region codes with ourairports_list_countries.',
+    ],
+    [
+      { continent: 'EU', region: 'FR-U-A' },
+      'No airports matched with continent=EU, region=FR-U-A. Relax facets, verify country/region codes with ourairports_list_countries, or set include_closed if you expect a closed field.',
     ],
   ])(
     'names the filters set and only remedies that could add rows for %j',

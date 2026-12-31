@@ -91,6 +91,36 @@ describe('navaid ident and paging', () => {
     expect(past.structuredContent).toMatchObject({ totalCount: 2, navaids: [] });
   });
 
+  it('pages a frequency in dataset order and reports the ignored radius on every page', async () => {
+    for (const [offset, ident, notice] of [
+      [0, 'SEA', 'Continue with offset 1 (nextOffset) and the same query to read more navaids.'],
+      [1, 'BIK', undefined],
+      [
+        2,
+        undefined,
+        'The offset 2 is past the 2 matching navaids. Retry with offset 0 or a previous nextOffset.',
+      ],
+    ] as const) {
+      const result = await runToolContract(findNavaidsTool, {
+        frequency_khz: 116800,
+        limit: 1,
+        offset,
+        radius_km: 5,
+      });
+      const expected = ['Frequency mode ignored radius_km.', notice].filter(Boolean).join(' ');
+      expect(result.structuredContent).toMatchObject({
+        mode: 'frequency',
+        airportIdent: null,
+        totalCount: 2,
+        navaids: ident ? [{ ident, distanceKm: null, bearingDeg: null }] : [],
+        notice: expected,
+      });
+      expect(JSON.stringify(result.content)).toContain(expected.slice(0, 50));
+      if (offset === 0) expect(result.structuredContent).toMatchObject({ nextOffset: 1, cap: 1 });
+      else expect(result.structuredContent).not.toHaveProperty('nextOffset');
+    }
+  });
+
   it('accepts a global radius and clamps an explicit page limit', async () => {
     const result = await runToolContract(findNavaidsTool, {
       latitude: 0,

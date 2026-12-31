@@ -1,9 +1,10 @@
 /**
  * @fileoverview Airport search query terms and their cost. Matching work per call
  * grows with the number of distinct tokens and codes in the query, while ranking
- * reads every word in query order. On a corpus where every airport matches, a
- * call's CPU across query doublings stays within a growth bound from the smallest
- * size and an absolute per-call bound at every size.
+ * reads every word in query order. On a corpus where every airport, navaid and
+ * runway matches, the CPU of an airport search, a navaid name or ident lookup or a
+ * runway surface filter across query doublings stays within a growth bound from the
+ * smallest size and an absolute per-call bound at every size.
  * @module tests/services/query-cost.test
  */
 
@@ -68,17 +69,20 @@ describe('airport search query terms', () => {
 });
 
 const AIRPORT_COUNT = 16_000;
+const NAVAID_COUNT = 11_000;
+/** Navaids that share the ident ALPHA. */
+const IDENT_HOLDERS = 22;
 const BASE_SIZE = 5_000;
 const MAX_SIZE = 320_000;
 const MAX_GROWTH = 256;
 /** Per-call thread CPU ceiling at every size, in microseconds. */
 const MAX_CALL_MICROS = 250_000;
 
-describe('airport search query cost', () => {
+describe('text query cost', () => {
   let dataDir: string;
   let svc: AirportDataService;
 
-  /** A corpus where every airport carries the tokens `alpha` and `field`. */
+  /** Every airport and navaid carries the tokens `alpha` and `field`, and every airport one runway. */
   function writeCorpus(dir: string): void {
     const rows = [
       'id,ident,type,name,latitude_deg,longitude_deg,municipality,iso_country,iso_region',
@@ -89,13 +93,17 @@ describe('airport search query cost', () => {
       );
     }
     writeFileSync(join(dir, 'airports.csv'), `${rows.join('\n')}\n`);
-    for (const file of [
-      'countries.csv',
-      'regions.csv',
-      'runways.csv',
-      'navaids.csv',
-      'airport-frequencies.csv',
-    ]) {
+    const navaids = ['id,ident,name,type,latitude_deg,longitude_deg,associated_airport'];
+    for (let id = 1; id <= NAVAID_COUNT; id++) {
+      const ident = id % (NAVAID_COUNT / IDENT_HOLDERS) ? `N${id}` : 'ALPHA';
+      navaids.push(`${id},${ident},Alpha Field ${id},${id % 2 ? 'NDB' : 'VOR-DME'},0,0,`);
+    }
+    writeFileSync(join(dir, 'navaids.csv'), `${navaids.join('\n')}\n`);
+    const runways = ['id,airport_ref,airport_ident,length_ft,width_ft,surface,lighted,closed'];
+    for (let id = 1; id <= AIRPORT_COUNT; id++)
+      runways.push(`${id},${id},QC${id},900,30,Asphalt ${id % 700},0,0`);
+    writeFileSync(join(dir, 'runways.csv'), `${runways.join('\n')}\n`);
+    for (const file of ['countries.csv', 'regions.csv', 'airport-frequencies.csv']) {
       const [header] = readFileSync(join(FIXTURE_DATA_DIR, file), 'utf8').split('\n', 1);
       writeFileSync(join(dir, file), `${header}\n`);
     }
@@ -114,12 +122,34 @@ describe('airport search query cost', () => {
 
   const search = (query: string) => svc.search({ query, includeClosed: false, limit: 20 });
 
+  type Run = (query: string) => { totalMatched: number };
+
   /** Thread CPU per call, in microseconds. */
-  function cpuMicros(query: string, calls: number): number {
+  function cpuMicros(run: Run, query: string, calls: number): number {
     const start = process.threadCpuUsage();
-    for (let call = 0; call < calls; call++) search(query);
+    for (let call = 0; call < calls; call++) run(query);
     const elapsed = process.threadCpuUsage(start);
     return (elapsed.user + elapsed.system) / calls;
+  }
+
+  /** Check the matches at the smallest and largest size, and the cost at every doubling between. */
+  function expectBoundedCost(run: Run, build: (size: number) => string, matches: number): void {
+    const baseline = build(BASE_SIZE);
+    expect(run(baseline).totalMatched).toBe(matches);
+    for (let size = BASE_SIZE * 2; size <= MAX_SIZE; size *= 2) {
+      const input = build(size);
+      let bestGrowth = Number.POSITIVE_INFINITY;
+      let bestTime = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const small = cpuMicros(run, baseline, 3);
+        const large = cpuMicros(run, input, 1);
+        bestGrowth = Math.min(bestGrowth, large / Math.max(small, 1));
+        bestTime = Math.min(bestTime, large);
+      }
+      expect(bestTime).toBeLessThan(MAX_CALL_MICROS);
+      expect(bestGrowth).toBeLessThan(MAX_GROWTH);
+    }
+    expect(run(build(MAX_SIZE)).totalMatched).toBe(matches);
   }
 
   const word = (i: number) =>
@@ -145,27 +175,90 @@ describe('airport search query cost', () => {
       name: 'no whitespace',
       build: (size: number) => `${'alpha-'.repeat(Math.floor((size - 5) / 6))}field`,
     },
+    {
+      name: 'airport words',
+      build: (size: number) => `alpha ${'international airport '.repeat(size / 22)}field`,
+    },
+    {
+      name: 'connectors after airport words',
+      build: (size: number) => `alpha ${'airport de '.repeat(size / 11)}\nfield`,
+    },
+    {
+      name: 'commas after an airport word',
+      build: (size: number) => `alpha airport${','.repeat(size)}field`,
+    },
   ];
 
   it.each(cases)(
     'bounds CPU growth across query doublings on $name',
     ({ build }) => {
-      const baseline = build(BASE_SIZE);
-      expect(search(baseline).totalMatched).toBe(AIRPORT_COUNT);
-      for (let size = BASE_SIZE * 2; size <= MAX_SIZE; size *= 2) {
-        const input = build(size);
-        let bestGrowth = Number.POSITIVE_INFINITY;
-        let bestTime = Number.POSITIVE_INFINITY;
-        for (let run = 0; run < 5; run++) {
-          const small = cpuMicros(baseline, 3);
-          const large = cpuMicros(input, 1);
-          bestGrowth = Math.min(bestGrowth, large / Math.max(small, 1));
-          bestTime = Math.min(bestTime, large);
-        }
-        expect(bestTime).toBeLessThan(MAX_CALL_MICROS);
-        expect(bestGrowth).toBeLessThan(MAX_GROWTH);
-      }
-      expect(search(build(MAX_SIZE)).totalMatched).toBe(AIRPORT_COUNT);
+      expectBoundedCost(search, build, AIRPORT_COUNT);
+    },
+    0,
+  );
+
+  /** Names and idents read again without their type words. The counts are for name, then ident. */
+  const navaidCases = [
+    {
+      name: 'one type word repeated',
+      build: (size: number) => `alpha ${'VOR '.repeat(size / 4)}`,
+      matches: [NAVAID_COUNT, IDENT_HOLDERS],
+    },
+    {
+      name: 'an opener that never closes',
+      build: (size: number) => `alpha ${'radio '.repeat(Math.floor(size / 6))}VOR`,
+      matches: [0, 0],
+    },
+    {
+      name: 'one line ending in a break',
+      build: (size: number) => words(' ', size, 'VOR\n'),
+      matches: [NAVAID_COUNT, 0],
+    },
+    {
+      name: 'line breaks throughout',
+      build: (size: number) => words('\r\n', size, 'VOR'),
+      matches: [NAVAID_COUNT, 0],
+    },
+    {
+      name: 'separators',
+      build: (size: number) => `alpha${'/-'.repeat(size / 2)}VOR`,
+      matches: [NAVAID_COUNT, IDENT_HOLDERS],
+    },
+    {
+      name: 'one long word',
+      build: (size: number) => `${'a'.repeat(size)} VOR`,
+      matches: [0, 0],
+    },
+    {
+      name: 'combining marks',
+      build: (size: number) => `alpha${'\u0301\u0323'.repeat(size / 2)} VOR`,
+      matches: [NAVAID_COUNT, 0],
+    },
+  ];
+
+  it.each(navaidCases)(
+    'bounds CPU growth of navaid lookups on $name',
+    ({ build, matches: [names, idents] }) => {
+      expectBoundedCost((name) => svc.navaidsByName(name, {}, 20), build, names as number);
+      expectBoundedCost((ident) => svc.navaidsByIdent(ident, {}, 20), build, idents as number);
+    },
+    0,
+  );
+
+  it.each([
+    ['combining marks', (size: number) => `${'\u0301\u0323'.repeat(size / 2)}asph`, AIRPORT_COUNT],
+    ['one long word', (size: number) => 'a'.repeat(size), 0],
+  ] as const)(
+    'bounds CPU growth of a runway surface fragment on %s',
+    (_, build, matches) => {
+      const run = (surface: string) =>
+        svc.searchRunways({
+          surface,
+          includeClosedAirports: false,
+          includeClosedRunways: false,
+          limit: 20,
+        });
+      expectBoundedCost(run, build, matches);
     },
     0,
   );

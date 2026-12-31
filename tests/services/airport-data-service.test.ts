@@ -173,6 +173,63 @@ describe('shared-code holders', () => {
   });
 });
 
+describe('codes recorded only in keywords', () => {
+  let extended: AirportDataService;
+  let cleanup: (() => Promise<void>) | undefined;
+  beforeAll(async () => {
+    const fixture = await loadExtendedAirportFixture([
+      '993001,XX-0001,closed,Old Field,1,1,,EU,FR,FR-U-A,,no,,,,,,,"Formerly OLD1, iata: QQA, ICAO QQAB, Qqa,  qqc "',
+      '993002,XX-0002,small_airport,New Field,1,2,,EU,FR,FR-U-A,,no,,,,,,,"QQC, MT0338, US-3NJ9, Lara, УУВП, 羽田空港, ABCDEFG9"',
+      '993003,XX-0003,small_airport,Names Field,1,3,,EU,FR,FR-U-A,,no,,,,,,,"MANHATTAN, TEGEL, AB, ABCDEFGH9, QQ D1, SEA, xx-0001, QQE; QQF"',
+    ]);
+    extended = fixture.service;
+    cleanup = fixture.cleanup;
+  });
+  afterAll(() => cleanup?.());
+
+  it.each([
+    [' qqa ', ['XX-0001']],
+    ['OLD1', ['XX-0001']],
+    ['qqab', ['XX-0001']],
+    ['QQC', ['XX-0001', 'XX-0002']],
+    ['mt0338', ['XX-0002']],
+    ['US-3nj9', ['XX-0002']],
+    ['LARA', ['XX-0002']],
+    ['уувп', ['XX-0002']],
+    ['羽田空港', ['XX-0002']],
+    ['ABCDEFG9', ['XX-0002']],
+    // A few records separate keywords with semicolons.
+    ['QQE', ['XX-0003']],
+    ['QQF', ['XX-0003']],
+  ])('names every airport that lists %s once, in dataset order', (code, idents) => {
+    expect(extended.resolveByCode(code)).toBeUndefined();
+    expect(extended.keywordHolders(code).map((airport) => airport.ident)).toEqual(idents);
+  });
+
+  it.each([
+    'MANHATTAN',
+    'TEGEL',
+    'AB',
+    'ABCDEFGH9',
+    'QQ D1',
+    'FORMERLY OLD1',
+    'QQE; QQF',
+    'QQD',
+    'constructor',
+    '',
+  ])('leaves names, other shapes and unlisted codes out (%s)', (code) => {
+    expect(extended.keywordHolders(code)).toEqual([]);
+  });
+
+  it.each([
+    ['SEA', 'KSEA'],
+    ['XX-0001', 'XX-0001'],
+  ])('leaves out %s, which already resolves', (code, ident) => {
+    expect(extended.resolveByCode(code)?.airport.ident).toBe(ident);
+    expect(extended.keywordHolders(code)).toEqual([]);
+  });
+});
+
 describe('runway and frequency joins', () => {
   it('joins runways by airport id', () => {
     const sea = svc.resolveByCode('KSEA')?.airport;
@@ -240,7 +297,7 @@ describe('nearbyAirports (haversine)', () => {
 });
 
 describe('airport facets shared by search, runway search, and the nearby scan (#33, #35)', () => {
-  type Row = { ident: string; type: string; scheduled: boolean };
+  type Row = { ident: string; type: string; scheduled: boolean; continent: string };
   const airports: Row[] = [];
   const runwayIds = new Map<string, number[]>();
 
@@ -250,6 +307,7 @@ describe('airport facets shared by search, runway search, and the nearby scan (#
         ident: r.get('ident'),
         type: r.get('type'),
         scheduled: r.get('scheduled_service') === 'yes',
+        continent: r.get('continent'),
       });
     });
     forEachRow(await readFile(join(FIXTURE_DATA_DIR, 'runways.csv'), 'utf-8'), (r) => {
@@ -261,11 +319,14 @@ describe('airport facets shared by search, runway search, and the nearby scan (#
 
   const grid: AirportFacets[] = [undefined, 'closed', 'medium_airport'].flatMap((type) =>
     [false, true].flatMap((includeClosed) =>
-      [undefined, true, false].map((scheduledService) => ({
-        includeClosed,
-        ...(type && { type }),
-        ...(scheduledService !== undefined && { scheduledService }),
-      })),
+      [undefined, true, false].flatMap((scheduledService) =>
+        ([undefined, 'EU'] as const).map((continent) => ({
+          includeClosed,
+          ...(continent && { continent }),
+          ...(type && { type }),
+          ...(scheduledService !== undefined && { scheduledService }),
+        })),
+      ),
     ),
   );
 
@@ -274,6 +335,7 @@ describe('airport facets shared by search, runway search, and the nearby scan (#
       .filter(
         (a) =>
           (facets.type ? a.type === facets.type : facets.includeClosed || a.type !== 'closed') &&
+          (facets.continent === undefined || a.continent === facets.continent) &&
           (facets.scheduledService === undefined || a.scheduled === facets.scheduledService),
       )
       .map((a) => a.ident)
@@ -298,6 +360,32 @@ describe('airport facets shared by search, runway search, and the nearby scan (#
     expect(runways.matches.map((m) => m.runway.id).sort(byId)).toEqual(
       expected.flatMap((ident) => runwayIds.get(ident) ?? []).sort(byId),
     );
+  });
+
+  it('reads the continent on the airport, not the one of its country', async () => {
+    const { service, cleanup } = await loadExtendedAirportFixture([
+      '994001,HI-1,small_airport,Island Field,20,-156,,OC,US,US-U-A,,no,,,,,,,',
+      '994002,HI-2,closed,Island Strip,20,-157,,NA,US,US-U-A,,no,,,,,,,',
+    ]);
+    try {
+      const idents = (facets: Pick<AirportFacets, 'continent' | 'includeClosed'>) =>
+        service.search({ ...facets, country: 'US', region: 'US-U-A', limit: 5 }).airports;
+      expect(idents({ continent: 'OC', includeClosed: true }).map((a) => a.ident)).toEqual([
+        'HI-1',
+      ]);
+      expect(idents({ continent: 'NA', includeClosed: false })).toEqual([]);
+      const hidden = service.search({
+        query: 'island',
+        continent: 'NA',
+        includeClosed: false,
+        limit: 5,
+      });
+      expect(hidden).toMatchObject({ totalMatched: 0, closedMatchCount: 1 });
+      const oceania = service.listCountries('OC', false).map((country) => country.code);
+      expect(oceania).not.toContain('US');
+    } finally {
+      await cleanup();
+    }
   });
 
   it('type closed returns the closed airports with includeClosed false or true (#33)', () => {
@@ -398,85 +486,89 @@ describe('airport facets shared by search, runway search, and the nearby scan (#
 
 describe('navaids', () => {
   it('stores frequency in kHz for all types', () => {
-    const { navaids } = svc.navaidsForAirport('KSEA', undefined, 20);
+    const { navaids } = svc.navaidsForAirport('KSEA');
     expect(navaids).toHaveLength(1);
     expect(navaids[0]?.type).toBe('VORTAC');
     expect(navaids[0]?.frequencyKhz).toBe(116800); // 116.8 MHz stored as kHz
   });
 
   it('finds navaids near a coordinate, nearest-first', () => {
-    const { navaids: hits } = svc.nearbyNavaids(47.45, -122.31, 200, 20, undefined);
+    const { navaids: hits } = svc.nearbyNavaids(47.45, -122.31, 200, 20, {});
     expect(hits.length).toBeGreaterThanOrEqual(1);
     expect(hits[0]?.navaid.ident).toBe('SEA');
     expect(hits[0]?.distanceKm).toBeLessThanOrEqual(hits[hits.length - 1]?.distanceKm as number);
   });
 
   it('filters navaids by type', () => {
-    const { navaids: ndbs } = svc.nearbyNavaids(40.633, -73.778, 100, 20, 'NDB');
+    const { navaids: ndbs } = svc.nearbyNavaids(40.633, -73.778, 100, 20, { type: 'NDB' });
     expect(ndbs.every((h) => h.navaid.type === 'NDB')).toBe(true);
     expect(ndbs.some((h) => h.navaid.ident === 'JFK')).toBe(true);
   });
 
   it('returns empty list for an airport with no associated navaids', () => {
     // 00AA has no navaid linking to it.
-    expect(svc.navaidsForAirport('00AA', undefined, 20)).toEqual({ navaids: [], totalMatched: 0 });
+    expect(svc.navaidsForAirport('00AA')).toEqual({ navaids: [], totalMatched: 0 });
   });
 
   it('does not index standalone navaids (empty associated_airport) under any airport', () => {
     // NDLS is enroute with no associated_airport.
-    const coord = svc.nearbyNavaids(40.0, -160.0, 50, 20, undefined);
+    const coord = svc.nearbyNavaids(40.0, -160.0, 50, 20, {});
     expect(coord.navaids.some((h) => h.navaid.ident === 'NDLS')).toBe(true);
   });
 
   it('reports the in-radius and associated totals before the limit (#11)', () => {
-    const coord = svc.nearbyNavaids(40.6413, -73.7781, 60, 1, undefined);
+    const coord = svc.nearbyNavaids(40.6413, -73.7781, 60, 1, {});
     expect(coord.navaids.map((h) => h.navaid.ident)).toEqual(['JFK']);
     expect(coord.totalMatched).toBe(4);
-    expect(svc.nearbyNavaids(40.6413, -73.7781, 60, 1, 'NDB').totalMatched).toBe(3);
+    expect(svc.nearbyNavaids(40.6413, -73.7781, 60, 1, { type: 'NDB' }).totalMatched).toBe(3);
 
-    const airport = svc.navaidsForAirport('kjfk', undefined, 1);
+    const airport = svc.navaidsForAirport('kjfk', {}, 1);
     expect(airport.navaids.map((n) => n.ident)).toEqual(['JFK']);
     expect(airport.totalMatched).toBe(2);
-    expect(svc.navaidsForAirport('KJFK', 'VOR-DME', 1).totalMatched).toBe(1);
+    expect(svc.navaidsForAirport('KJFK', { type: 'VOR-DME' }, 1).totalMatched).toBe(1);
   });
 
   it('looks up all holders of an exact navaid ident in dataset order and pages after type filtering', () => {
-    const first = svc.navaidsByIdent(' bik ', undefined, 1);
-    const second = svc.navaidsByIdent('BIK', undefined, 1, 1);
+    const first = svc.navaidsByIdent(' bik ', {}, 1);
+    const second = svc.navaidsByIdent('BIK', {}, 1, 1);
     expect(first.navaids.map((n) => n.id)).toEqual([86052]);
     expect(second.navaids.map((n) => n.id)).toEqual([86054]);
     expect(first.totalMatched).toBe(2);
     expect(second.totalMatched).toBe(2);
-    expect(svc.navaidsByIdent('BIK', 'NDB', 1)).toMatchObject({
+    expect(svc.navaidsByIdent('BIK', { type: 'NDB' }, 1)).toMatchObject({
       navaids: [{ id: 86054 }],
       totalMatched: 1,
     });
-    expect(svc.navaidsByIdent('BIK', 'NDB', 1, 1)).toEqual({ navaids: [], totalMatched: 1 });
-    expect(svc.navaidsByIdent('BI', undefined, 1)).toEqual({ navaids: [], totalMatched: 0 });
-    expect(svc.navaidsForAirport('KJFK', undefined, 1, 1)).toMatchObject({
+    expect(svc.navaidsByIdent('BIK', { type: 'NDB' }, 1, 1)).toEqual({
+      navaids: [],
+      totalMatched: 1,
+    });
+    expect(svc.navaidsByIdent('BI', {}, 1)).toEqual({ navaids: [], totalMatched: 0 });
+    expect(svc.navaidsForAirport('KJFK', {}, 1, 1)).toMatchObject({
       navaids: [{ ident: 'CRI' }],
       totalMatched: 2,
     });
   });
 
   it('parses slaved_variation_deg and keeps a stored 0 (#18)', () => {
-    const sea = svc.navaidsForAirport('KSEA', undefined, 1).navaids[0];
+    const sea = svc.navaidsForAirport('KSEA').navaids[0];
     expect(sea?.slavedVariationDeg).toBe(18.5);
     expect(sea?.magneticVariationDeg).toBe(16.123);
-    const rdg = svc.nearbyNavaids(49.040298461899994, 12.5264997482, 1, 1, undefined).navaids[0];
+    const rdg = svc.nearbyNavaids(49.040298461899994, 12.5264997482, 1, 1, {}).navaids[0];
     expect(rdg?.navaid.slavedVariationDeg).toBe(0);
-    const ndls = svc.nearbyNavaids(40.0, -160.0, 1, 1, undefined).navaids[0];
+    const ndls = svc.nearbyNavaids(40.0, -160.0, 1, 1, {}).navaids[0];
     expect(ndls?.navaid.slavedVariationDeg).toBeUndefined();
   });
 
   it('drops non-positive placeholder frequencies at parse time (#14)', () => {
     const bik = svc
-      .nearbyNavaids(-34.18, 150.1, 30, 10, 'NDB')
+      .nearbyNavaids(-34.18, 150.1, 30, 10, { type: 'NDB' })
       .navaids.map((h) => h.navaid)
       .find((n) => n.ident === 'BIK');
     expect(bik).toBeDefined();
     expect(bik?.frequencyKhz).toBeUndefined();
-    const mqd = svc.nearbyNavaids(-33.108299255371, 151.13900756836, 1, 1, 'VOR').navaids[0];
+    const vor = { type: 'VOR' };
+    const mqd = svc.nearbyNavaids(-33.108299255371, 151.13900756836, 1, 1, vor).navaids[0];
     expect(mqd?.navaid.frequencyKhz).toBeUndefined();
   });
 });

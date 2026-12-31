@@ -324,7 +324,7 @@ describe('findNavaidsTool content and shared-code disclosure', () => {
     expect(structured.airportIdent).toBe('GIG');
     expect(structured.navaids).toEqual([]);
     expect(structured.resolutionNote).toBe(
-      'Resolved via ident. "GIG" is also a code of 1 other airport: SBGL (BR, iata_code). ident outranks iata_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
+      'Resolved via ident to Black Diamond/Flying R Ranch Airport (GIG, CA). "GIG" is also a code of 1 other airport: Rio Galeão – Tom Jobim International Airport (SBGL, BR, iata_code). ident outranks iata_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
     );
     expect(structured.notice).toMatch(/was found but has no associated navaids/);
     expect(text).toContain(`**Resolution:** \`${structured.resolutionNote}\``);
@@ -333,11 +333,22 @@ describe('findNavaidsTool content and shared-code disclosure', () => {
     expect(structured.truncated).toBeUndefined();
   });
 
+  it('says a shared code selects a closed airport and keeps its name in a code literal (LGTL)', async () => {
+    const { text, structured } = await call({ airport_code: 'LGTL' });
+    expect(structured.airportIdent).toBe('LGTL');
+    expect(structured.resolutionNote).toBe(
+      'Resolved via ident to Kasteli International Airport(Under Construction) (LGTL, GR), which is closed. "LGTL" is also a code of 1 other airport: (*)Kasteli Hellenic Air Force Base (GR-0109, GR, icao_code). ident outranks icao_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
+    );
+    expect(text).toContain(`**Resolution:** \`${structured.resolutionNote}\``);
+  });
+
   it('uses the same note builder as get_airport (HBI tie)', async () => {
     const { structured } = await call({ airport_code: 'hbi' });
     expect(structured.airportIdent).toBe('AR-0572');
     expect(structured.resolutionNote).toContain('dataset row order selected this one');
-    expect(structured.resolutionNote).toContain('AYHH (PG, local_code), KHBI (US, local_code)');
+    expect(structured.resolutionNote).toContain(
+      'Honinabi Airport (AYHH, PG, local_code); Asheboro Regional Airport (KHBI, US, local_code)',
+    );
   });
 });
 
@@ -383,7 +394,7 @@ describe('navaid name lookup', () => {
     ['SEA the', []],
     ['...', []],
   ] as const)('matches every word prefix in %s at the service boundary', (name, expected) => {
-    const page = svc.navaidsByName(name, undefined, 50);
+    const page = svc.navaidsByName(name, {}, 50);
     expect(page.navaids.map((aid) => aid.ident)).toEqual(expected);
     expect(page.totalMatched).toBe(expected.length);
   });
@@ -508,7 +519,7 @@ describe('findNavaidsTool pre-limit totals and truncation disclosure (#11)', () 
       'Continue with offset 1 (nextOffset) and the same query to read more navaids.',
     );
     expect(structured.resolutionNote).toBe(
-      'Resolved via iata_code. "LEN" is also a code of 1 other airport: AR-0062 (AR, local_code). iata_code outranks local_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
+      'Resolved via iata_code to León Airport (LELN, ES). "LEN" is also a code of 1 other airport: Escobar Aeroclub (AR-0062, AR, local_code). iata_code outranks local_code (resolution priority: ident, icao_code, iata_code, gps_code, local_code). To fetch that airport, pass its ident.',
     );
     expect(text).toContain(`**Resolution:** \`${structured.resolutionNote}\``);
     expect(text).toContain(`> ${structured.notice}`);
@@ -517,7 +528,9 @@ describe('findNavaidsTool pre-limit totals and truncation disclosure (#11)', () 
   it('airport mode: a shared code with every navaid shown carries the note and no notice', async () => {
     const { structured } = await callNavaids({ airport_code: 'LEN', limit: 50 });
     expect(structured.totalCount).toBe(2);
-    expect(structured.resolutionNote).toMatch(/^Resolved via iata_code\./);
+    expect(structured.resolutionNote).toMatch(
+      /^Resolved via iata_code to León Airport \(LELN, ES\)\./,
+    );
     expect(structured.notice).toBeUndefined();
     expect(structured.truncated).toBeUndefined();
   });

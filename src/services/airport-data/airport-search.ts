@@ -5,24 +5,31 @@
 
 import { passesAirportFacets } from './airport-facets.js';
 import {
-  containsPhrase,
+  isAirlineAirport,
+  type RankedReading,
+  type RankedText,
+  rankReading,
+} from './airport-rank.js';
+import {
+  indexSearchText,
   type JoinedToken,
+  keywordEntries,
   matchesTextToken,
-  nameScore,
   type SearchText,
   STOPWORDS,
   tokenizeSearchText,
 } from './airport-search-text.js';
+import { FIELD_WORDS, onlyConnects, withoutAirportWords } from './airport-words.js';
 import { PlaceSuffixes } from './place-suffixes.js';
 import { RankedPage } from './ranked-page.js';
 import type { Airport, CodeHolder, SearchFilters, SearchResult } from './types.js';
 
-/** One airport's search text: every indexed token, plus name and municipality in order. */
-interface AirportText {
-  municipality: string[];
-  name: SearchText;
+/** One airport's search text: every indexed token, plus what ranking reads in order. */
+interface AirportText extends RankedText {
   tokens: Set<string>;
 }
+
+const NO_ENTRIES: readonly SearchText[] = [];
 
 function addIndexedTokens(index: Set<string>, text: SearchText): void {
   for (const token of text.split) index.add(token);
@@ -64,28 +71,45 @@ function meetsRequirements(tokens: ReadonlySet<string>, requirements: TextRequir
   return true;
 }
 
-interface Query {
-  countries?: ReadonlySet<string>;
-  exactCodeHolders: ReadonlySet<number> | undefined;
-  minQueryLength: number;
-  protectPhrase?: boolean;
-  queryTokens: SearchText;
-  regions?: ReadonlySet<string>;
+/** One way to read a query, with what an airport needs to match it. */
+interface Reading extends RankedReading {
   terms: SearchTerm[];
-  upper: string;
 }
 
-function matches(query: Query, airport: Airport, text: AirportText): boolean {
-  const { countries, regions, terms, exactCodeHolders } = query;
+function matches(reading: Reading, airport: Airport, text: AirportText): boolean {
+  const { countries, regions, terms, exactCodeHolders } = reading;
   if (countries && !(airport.isoCountry && countries.has(airport.isoCountry.toUpperCase())))
     return false;
   if (regions && !(airport.isoRegion && regions.has(airport.isoRegion.toUpperCase()))) return false;
+  // Asking for an airport is not asking for one of these, unless its record uses the word.
+  if (reading.omittedWords && (airport.type === 'heliport' || airport.type === 'balloonport'))
+    return false;
   if (!terms.length) return !exactCodeHolders || exactCodeHolders.has(airport.id);
   for (const term of terms) {
     if (!term.codeHolders?.has(airport.id) && !meetsRequirements(text.tokens, term.text))
       return false;
   }
   return true;
+}
+
+/** The airport's highest rank over the readings it matches, or undefined when it matches none. */
+function rankAirport(
+  readings: readonly Reading[],
+  airport: Airport,
+  text: AirportText,
+): number | undefined {
+  let best: number | undefined;
+  const carries = { airportWord: false, lastWords: false };
+  for (const reading of readings) {
+    if (!matches(reading, airport, text)) continue;
+    // Readings run from the typed words outward, so what its text carries is settled first.
+    carries.airportWord ||=
+      reading.omittedWords?.every((word) => matchesTextToken(text.tokens, word)) ?? true;
+    carries.lastWords ||= reading.namedPlace !== 'place';
+    const rank = rankReading(reading, airport, text, carries);
+    if (best === undefined || rank > best) best = rank;
+  }
+  return best;
 }
 
 /** Search uses the lookup service's priority and collision maps without duplicating them. */
@@ -105,14 +129,16 @@ export class AirportSearch {
 
   /** Index alternate spellings only on the data side. */
   indexTokens(airport: Airport): void {
-    const name = tokenizeSearchText(airport.name, { indexSpellings: true });
-    const municipality = tokenizeSearchText(airport.municipality ?? '', { indexSpellings: true });
+    const name = indexSearchText(airport.name);
+    const municipality = indexSearchText(airport.municipality ?? '');
+    const [cityName = ''] = airport.municipality?.split(/\s*[(/,]/, 1) ?? [];
+    const city =
+      cityName === (airport.municipality ?? '') ? municipality : indexSearchText(cityName);
+    const entries = keywordEntries(airport.keywords).map(indexSearchText);
     const tokens = new Set<string>();
-    addIndexedTokens(tokens, name);
-    addIndexedTokens(tokens, municipality);
-    if (airport.keywords)
-      addIndexedTokens(tokens, tokenizeSearchText(airport.keywords, { indexSpellings: true }));
-    this.textByAirportId.set(airport.id, { municipality: municipality.split, name, tokens });
+    for (const text of [name, municipality, ...entries]) addIndexedTokens(tokens, text);
+    const keywords = isAirlineAirport(airport) ? entries : NO_ENTRIES;
+    this.textByAirportId.set(airport.id, { city, keywords, municipality, name, tokens });
   }
 
   private holders(code: string, winner: number): Set<number> {
@@ -129,7 +155,7 @@ export class AirportSearch {
    * once, so matching work grows with the number of distinct tokens and codes in
    * the query.
    */
-  private queryTerms(query: string): Query {
+  private queryTerms(query: string): Reading {
     const words = query.split(/\s+/);
     const tokensByWord = new Map<string, SearchText>();
     const textTokens: TextRequirements = { literal: new Set(), joined: new Map() };
@@ -172,11 +198,21 @@ export class AirportSearch {
     const terms = [...codeTerms.values()];
     if (textTokens.literal.size || textTokens.joined.size)
       terms.push({ codeHolders: undefined, text: textTokens });
-    return { upper: query.toUpperCase(), exactCodeHolders, queryTokens, minQueryLength, terms };
+    return {
+      upper: query.toUpperCase(),
+      exactCodeHolders,
+      queryTokens,
+      minQueryLength,
+      terms,
+    };
   }
 
-  /** Match a single stopword only as a whole exact code, never as a prefix. */
-  private interpretations(query: string): Query[] {
+  /**
+   * The ways to read a query, from the typed words outward: as text, with its last words as
+   * a place, then both again without its airport words. A single stopword matches only as a
+   * whole exact code, never as a prefix.
+   */
+  private interpretations(query: string): Reading[] {
     const full = this.queryTerms(query);
     if (query && !full.terms.length) {
       const winner = this.codeIndex.get(full.upper);
@@ -184,21 +220,60 @@ export class AirportSearch {
       full.exactCodeHolders = this.holders(full.upper, winner);
       return [full];
     }
-    const readings = [full];
-    for (const { prefix, named, ...place } of this.places.matches(query)) {
-      const shorter = this.queryTerms(prefix);
-      if (!shorter.terms.length) continue;
-      if (named) {
-        for (const reading of readings) {
-          if (reading.upper.length > shorter.upper.length) reading.protectPhrase = true;
+    const typed = this.placeReadings(full, query);
+    const readings = [...typed];
+    const { airportWords, connector, queries } = withoutAirportWords(query);
+    const namesField = airportWords.some((word) => FIELD_WORDS.has(word));
+    if (queries.length)
+      for (const reading of typed) Object.assign(reading, { namesAirport: true, namesField });
+    for (const [i, shorter] of queries.entries()) {
+      const reading = this.queryTerms(shorter);
+      if (!reading.terms.length) continue;
+      reading.omittedWords = airportWords;
+      if (i === 0 && connector) reading.connector = connector;
+      if (i === 2) reading.omittedArticle = true;
+      for (const shortened of this.placeReadings(reading, shorter)) {
+        readings.push(shortened);
+        if (shortened.namedPlace !== 'text') continue;
+        // La Laguna Airport is as literal as La Laguna, whose last word is a province.
+        for (const same of typed) {
+          if (same.countries === shortened.countries && same.regions === shortened.regions)
+            same.namedPlace = 'text';
         }
       }
-      readings.push({ ...shorter, ...place });
+      // With an article that can be left out: Le Havre is not Havre, Montana.
+      if (i === 1 && queries.length === 3) reading.namedPlace = 'text';
     }
     return readings;
   }
 
-  /** Count once per airport, taking the most literal matching interpretation. */
+  /** `full` and a reading for each place the last words of its query can name, longest text first. */
+  private placeReadings(full: Reading, query: string): Reading[] {
+    const readings = [full];
+    for (const { prefix, named, ...place } of this.places.matches(query)) {
+      const shorter = this.queryTerms(prefix);
+      const { connector, omittedArticle, omittedWords } = full;
+      // Aeroporto do Porto is not the airport "do" in the region of Porto.
+      if (!shorter.terms.length || (omittedWords && onlyConnects(shorter.queryTokens.split)))
+        continue;
+      if (named) {
+        for (const reading of readings) {
+          if (reading.upper.length > shorter.upper.length) reading.namedPlace = 'text';
+        }
+      }
+      readings.push({
+        ...shorter,
+        ...place,
+        ...(omittedWords && { omittedWords }),
+        ...(connector && { connector }),
+        ...(omittedArticle && { omittedArticle }),
+      });
+    }
+    if (full.namedPlace) for (const reading of readings) reading.namedPlace ??= 'place';
+    return readings;
+  }
+
+  /** Count once per airport, by the reading that ranks it highest. */
   search(filters: SearchFilters, airports: Iterable<Airport>): SearchResult {
     const query = filters.query?.trim() ?? '';
     const readings = this.interpretations(query);
@@ -208,25 +283,11 @@ export class AirportSearch {
     let closedMatchCount = 0;
     const country = filters.country?.toUpperCase();
     const region = filters.region?.toUpperCase();
-    /**
-     * A one-word code query leads with a tier of its code holders and the airports
-     * whose municipality contains that word as whole tokens; a municipality holder
-     * wins a score tie (#38).
-     */
-    type Candidate = { airport: Airport; tier: number; score: number; city: number; order: number };
-    const compareRank = (
-      airport: Airport,
-      tier: number,
-      score: number,
-      city: number,
-      b: Candidate,
-    ) =>
-      b.tier - tier ||
-      b.score - score ||
-      b.city - city ||
-      airport.name.localeCompare(b.airport.name);
+    type Candidate = { airport: Airport; rank: number; order: number };
+    const compareRank = (airport: Airport, rank: number, b: Candidate) =>
+      b.rank - rank || airport.name.localeCompare(b.airport.name);
     const compare = (a: Candidate, b: Candidate) =>
-      compareRank(a.airport, a.tier, a.score, a.city, b) || a.order - b.order;
+      compareRank(a.airport, a.rank, b) || a.order - b.order;
     const page = new RankedPage(filters.limit, filters.offset ?? 0, compare);
     let totalMatched = 0;
 
@@ -237,34 +298,17 @@ export class AirportSearch {
 
       const text = this.textByAirportId.get(airport.id);
       if (!text) continue;
-      let match: Query | undefined;
-      for (const reading of readings) {
-        if (matches(reading, airport, text)) {
-          match = reading;
-          break;
-        }
-      }
-      if (!match) continue;
+      const rank = rankAirport(readings, airport, text);
+      if (rank === undefined) continue;
       if (countClosed && airport.type === 'closed') {
         closedMatchCount++;
         continue;
       }
-      const { exactCodeHolders, queryTokens, minQueryLength, upper } = match;
-      const phrase = queryTokens.split;
-      const city =
-        exactCodeHolders && phrase.length && containsPhrase(text.municipality, phrase) ? 1 : 0;
-      // A literal place or name (Fort Washington) precedes a shorter qualified reading.
-      const literal =
-        match.protectPhrase &&
-        phrase.length > 1 &&
-        (containsPhrase(text.municipality, phrase) || containsPhrase(text.name.split, phrase));
-      const tier = literal ? phrase.length : city || exactCodeHolders?.has(airport.id) ? 1 : 0;
-      const score = scoreAirport(airport, upper, text.name, queryTokens, minQueryLength);
       const order = totalMatched++;
       // Later dataset rows lose comparator ties. Reject before allocating a candidate.
       const worst = page.worst;
-      if (worst && compareRank(airport, tier, score, city, worst) >= 0) continue;
-      page.offer({ airport, tier, score, city, order });
+      if (worst && compareRank(airport, rank, worst) >= 0) continue;
+      page.offer({ airport, rank, order });
     }
 
     return {
@@ -273,35 +317,4 @@ export class AirportSearch {
       ...(closedMatchCount && { closedMatchCount }),
     };
   }
-}
-
-/**
- * Light relevance score: prefer operational over closed, larger airports over
- * smaller, scheduled-service fields, IATA equality, and name hits on the query.
- * Transparent ordering criteria — no synthetic composite "confidence".
- */
-const TYPE_RANK: Record<string, number> = {
-  large_airport: 6,
-  medium_airport: 5,
-  small_airport: 4,
-  seaplane_base: 3,
-  heliport: 2,
-  balloonport: 1,
-  closed: 0,
-};
-
-function scoreAirport(
-  airport: Airport,
-  query: string,
-  name: SearchText,
-  queryTokens: SearchText,
-  minQueryLength: number,
-): number {
-  let score = (TYPE_RANK[airport.type] ?? 0) * 10;
-  if (airport.scheduledService) score += 5;
-  if (query) {
-    if (airport.iataCode?.toUpperCase() === query) score += 50;
-    if (minQueryLength) score += nameScore(name, queryTokens, minQueryLength);
-  }
-  return score;
 }
