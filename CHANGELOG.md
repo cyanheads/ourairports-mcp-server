@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.5](changelog/0.3.x/0.3.5.md) — 2026-12-31
+
+City, code and spelling searches lead with the right airport, radio records show the probable channel, and navaids can be found by frequency.
+
 ## [0.3.4](changelog/0.3.x/0.3.4.md) — 2026-12-27
 
 Search airports by radio frequency, find runways near an airport code and look up navaids by name.
