@@ -658,7 +658,7 @@ describe('getAirportTool resolution note for shared codes', () => {
       distanceFrom: { resolutionNote: note },
     });
     const text = result.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n');
-    const escaped = note.replace(/[`*]/g, '\\$&');
+    const escaped = note.replace(/[\\`*]/g, '\\$&');
     expect(text).toContain(`**Resolution:** ${escaped}\n`);
     expect(text).toContain(`**Origin resolution:** ${escaped}\n`);
   });
