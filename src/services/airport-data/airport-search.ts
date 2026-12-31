@@ -99,12 +99,13 @@ function rankAirport(
   text: AirportText,
 ): number | undefined {
   let best: number | undefined;
-  const carries = { airportWord: false, lastWords: false };
+  const carries = { airportWord: false, asTyped: false, lastWords: false };
   for (const reading of readings) {
     if (!matches(reading, airport, text)) continue;
     // Readings run from the typed words outward, so what its text carries is settled first.
     carries.airportWord ||=
       reading.omittedWords?.every((word) => matchesTextToken(text.tokens, word)) ?? true;
+    carries.asTyped ||= !reading.omittedWords;
     carries.lastWords ||= reading.namedPlace !== 'place';
     const rank = rankReading(reading, airport, text, carries);
     if (best === undefined || rank > best) best = rank;

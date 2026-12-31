@@ -381,6 +381,19 @@ const AIRPORTS: AirportRow[] = [
   ['KSWF', large, 'New York Stewart International Airport', 'Newburgh', 'US-NY', 'yes', 'SWF'],
   ['EPWR', large, 'Copernicus Wrocław Airport', 'Wrocław', 'PL-DS', 'yes', 'WRO', 'Breslau'],
   ['CYKF', medium, 'Region of Waterloo Airport', 'Breslau', 'CA-ON', 'yes', 'YKF'],
+  ['HTAR', medium, 'Arusha Airport', 'Arusha', 'TZ-01', 'yes', 'ARK'],
+  ['HTKJ', large, 'Kilimanjaro International Airport', 'Arusha', 'TZ-01', 'yes', 'JRO'],
+  ['SABE', large, 'Aeroparque Jorge Newbery', 'Buenos Aires', 'AR-C', 'yes', 'AEP'],
+  [
+    'SAEZ',
+    large,
+    'Ezeiza International Airport - Ministro Pistarini',
+    'Buenos Aires (Ezeiza)',
+    'AR-B',
+    'yes',
+    'EZE',
+    'BUE, Ezeiza International Airport',
+  ],
 ];
 
 /** Code, name, and keywords where the source has any that matter here. */
@@ -651,6 +664,9 @@ describe('airport words the record does not carry (#72)', () => {
     // A record without international is no worse a match, but a name typed in full leads.
     ['Porto international airport', ['LPPR', 'SBPA', 'LPAZ']],
     ['Grant County International Airport', ['KMWH', 'KSVC']],
+    // Of two that are otherwise equal, the one whose record says international leads.
+    ['Buenos Aires international', ['SAEZ', 'SABE']],
+    ['Arusha international airport', ['HTKJ', 'HTAR']],
     // So does another name its record lists, here over the holder of the code ZIA.
     ['Zia International Airport', ['VGHS', 'UUBW']],
     // Which records say the airport word is chance, so it does not outweigh the city or a size.

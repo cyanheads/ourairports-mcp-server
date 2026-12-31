@@ -65,7 +65,7 @@ const SIZE: Record<string, number> = {
 
 /**
  * The order, strongest reason first. Each outweighs all those after it together, so one
- * number holds it and ranking a match allocates nothing.
+ * number holds it.
  *
  * 1. `code`: for a one-word code, its holders and the airports whose municipality carries
  *    the word (#38). Before a place (HFD, US) only the holders.
@@ -87,6 +87,8 @@ const SIZE: Record<string, number> = {
  * 7. `cityOpens`, then `cityContains`: the municipality begins with the phrase or contains it.
  *    A name such as Addison Airport counts as one when no municipality is recorded, or when a
  *    smaller field has an IATA code.
+ * 8. `asTyped`: the text matches every word typed, international included. It only breaks a
+ *    tie: Buenos Aires international is Ezeiza International, not Aeroparque.
  *
  * The caller settles the rest by name, then dataset order.
  */
@@ -98,6 +100,7 @@ const WEIGHT = {
   airportWord: 200,
   cityOpens: 0.5,
   cityContains: 0.25,
+  asTyped: 0.01,
 } as const;
 
 /**
@@ -113,14 +116,14 @@ export function isAirlineAirport({ scheduledService, type }: Airport): boolean {
 
 /**
  * Rank an airport for one reading it matches. It takes the highest over all of them.
- * `carries` is what its text holds whichever reading is ranked: the typed airport word, and
- * the words last in the query rather than only the place they name.
+ * `carries` is what its text holds whichever reading is ranked: the typed airport word, every
+ * word as typed, and the words last in the query rather than only the place they name.
  */
 export function rankReading(
   reading: RankedReading,
   airport: Airport,
   text: RankedText,
-  carries: { airportWord: boolean; lastWords: boolean },
+  carries: { airportWord: boolean; asTyped: boolean; lastWords: boolean },
 ): number {
   const { exactCodeHolders, omittedWords } = reading;
   const phraseIn = (field: SearchText) =>
@@ -167,6 +170,7 @@ export function rankReading(
   }
 
   if (carries.airportWord) rank += leads ? LEADING_AIRPORT_WORD : WEIGHT.airportWord;
+  if (carries.asTyped) rank += WEIGHT.asTyped;
 
   const isWholeCity =
     inCity === PHRASE.entire ||
@@ -179,7 +183,7 @@ export function rankReading(
     inCity,
     inKeywords,
     isFullName,
-    isCalled: isCalled || inName === PHRASE.entire,
+    isCalled,
     isAlsoCalled,
     isWholeCity,
     leads,
@@ -244,7 +248,7 @@ function score(
     // size, so London airport is not the one in Ontario. An alternate name counts as it does
     // typed in full: Goa Airport, for Goa international airport, over the holder of GOA.
     if (isAlsoCalled) points += 14;
-    else if (isCalled) points += 9;
+    else if (isCalled || isFullName) points += 9;
   }
   return points;
 }
